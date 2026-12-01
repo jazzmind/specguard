@@ -131,8 +131,9 @@ export function centralRegistry(opts: CentralRegistryOptions): CentralRegistry {
       if (hit) fs.rmSync(path.join(workDir, name, hit.id), { recursive: true, force: true });
       return source;
     },
-    async publish(snapshot) {
-      const record = await backend.snapshots.put(snapshot);
+    latestOnBranch: (project, branch) => (PROJECT_NAME.test(project) ? backend.snapshots.latestOnBranch(project, branch) : Promise.resolve(undefined)),
+    async publish(snapshot, meta) {
+      const record = await backend.snapshots.put(snapshot, meta);
       if (snapshot.plans[0]) {
         const plans = backend.plans(snapshot.project);
         const incoming = snapshot.plans[0];

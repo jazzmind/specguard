@@ -81,7 +81,7 @@ import { cliVersion } from '../core/version.js';
 import { diffConfigPolicy, diffSpecPolicy, scanAddedSource, snapshotRewrites, type WeakeningFinding } from '../core/weakening.js';
 import { loadConfig } from '../core/config.js';
 import { writeFile } from '../core/writer.js';
-import { openRepo, ownedState, type RepoView } from './change.js';
+import { openRepo, ownedState, resolveChangeBase, type RepoView } from './change.js';
 import { gitOut, loadChanges } from './change-store.js';
 import { isV2Repo, loadTrace } from './check.js';
 import { buildPathContext, expandInputs, hashFiles, readCoverageEvidence, runCoverageIngest } from './coverage-ingest.js';
@@ -102,6 +102,8 @@ export interface CiRunOpts {
   noComment?: boolean;
   /** Compute and write the artifacts, but write nothing to the remote, the notes ref or GitHub. */
   dryRun?: boolean;
+  /** Outside GitHub Actions: the ref to compare against. Default: the merge base with the default branch. */
+  base?: string;
   /** Artifact directory. Default `.specguard/ci`. */
   out?: string;
   /** Injected for determinism. */
@@ -526,16 +528,31 @@ export async function runCi(config: SpecGuardConfig, ctx: CiContext, opts: CiRun
     return result;
   }
   const api: GitHubApi | undefined = deps.api ?? (ctx.token && ctx.provider === 'github' ? githubApi(ctx.token, ctx.apiUrl) : undefined);
+  // Outside GitHub Actions the commit under test is git HEAD and the base is `--base` or the merge base with the default
+  // branch. Nothing is read from or written to GitHub; the proof note goes to the local notes ref only.
+  const local = ctx.provider !== 'github';
+  let localBase: string | undefined;
+  if (local) {
+    const picked = resolveChangeBase(root, config, undefined, opts.base);
+    if (picked.ok) localBase = picked.sha;
+    else if (opts.base) {
+      result.failed = 1;
+      result.exitCode = ExitCode.InternalError;
+      log(picked.error);
+      return result;
+    }
+  }
   const canNotes = ctx.canWrite.notes && !dry;
   // Without the right to push, the note is an artifact only; `--no-push` asks for the local notes ref on purpose.
-  const canLocal = !dry && (ctx.canWrite.notes || opts.noPush === true);
+  const canLocal = !dry && (ctx.canWrite.notes || opts.noPush === true || local);
   const canComment = ctx.canWrite.comment && !dry && !opts.noComment && api !== undefined;
   const canChecks = ctx.canWrite.checks && !dry && api !== undefined && ctx.repo !== undefined;
-  const pr = ctx.event === 'pull_request' ? ctx.pr : undefined;
+  // A local run judges the change against its base like a pull request does, but it is no pull request: nothing names one.
+  const pr = ctx.event === 'pull_request' ? ctx.pr : local && localBase ? { number: 0, author: '', headRepo: '', isFork: false, draft: false } : undefined;
   const judging = pr !== undefined;
   const short = (sha: string): string => sha.slice(0, 7);
 
-  log(`${ctx.event}${pr ? ` #${pr.number}${pr.isFork ? ' (fork)' : ''}` : ''} at ${short(head)}${dry ? ' (dry run: nothing is written to the remote or to GitHub)' : ''}`);
+  log(`${local ? 'local run' : ctx.event}${pr && !local ? ` #${pr.number}${pr.isFork ? ' (fork)' : ''}` : ''} at ${short(head)}${dry ? ' (dry run: nothing is written to the remote or to GitHub)' : ''}`);
   mkdirSync(outDir, { recursive: true });
 
   // The note describes the checked-out commit. A checkout of GitHub's merge ref is not the commit under review.
@@ -547,23 +564,24 @@ export async function runCi(config: SpecGuardConfig, ctx: CiContext, opts: CiRun
   }
 
   // ---- 2. notes and base ---------------------------------------------------
-  const fetched = fetchNotes(root, notes);
+  const fetched = local ? { fetched: false, reason: 'not on GitHub Actions: nothing is fetched' } : fetchNotes(root, notes);
   if (fetched.fetched) log(`fetched ${notes.notesRef}`);
   else log(`no notes fetched (${fetched.reason ?? 'unknown'}): proving from what is here`);
-  if (isShallow(root)) {
+  if (!local && isShallow(root)) {
     const deep = deepenUntilNoted(root, notes, head);
     log(deep.found ? `shallow clone deepened by ${deep.deepenedBy} to reach a noted ancestor` : 'shallow clone: no noted ancestor reachable, running every claim');
     if (!deep.found) limits.push('shallow clone: no noted ancestor reachable; full run');
   }
 
   let baseSha: string | undefined;
-  if (judging && !ctx.baseSha) {
+  if (judging && !ctx.baseSha && !localBase) {
     result.failed = 1;
     result.exitCode = ExitCode.InternalError;
     log('the pull request event names no base commit: the pull request cannot be compared with its base');
     return result;
   }
-  if (ctx.baseSha) {
+  if (localBase) baseSha = localBase;
+  else if (ctx.baseSha) {
     baseSha = mergeBase(root, head, ctx.baseSha, notes.remote);
     if (!baseSha) {
       if (judging) {
@@ -818,10 +836,10 @@ export async function runCi(config: SpecGuardConfig, ctx: CiContext, opts: CiRun
         head,
         base: baseSha,
         ...(env.GITHUB_BASE_REF ? { baseRef: env.GITHUB_BASE_REF } : {}),
-        pr: { number: pr.number, author: pr.author, ...(ctx.repo ? { url: `https://github.com/${ctx.repo}/pull/${pr.number}` } : {}) },
+        ...(local ? {} : { pr: { number: pr.number, author: pr.author, ...(ctx.repo ? { url: `https://github.com/${ctx.repo}/pull/${pr.number}` } : {}) } }),
         ...(ctx.runId ? { run: { id: ctx.runId, ...(ctx.runUrl ? { url: ctx.runUrl } : {}) } } : {}),
         tool: cliVersion(),
-        provisional: false,
+        provisional: local,
       },
       policy: { unrequested: config.unrequested?.severity ?? 'error' },
     });

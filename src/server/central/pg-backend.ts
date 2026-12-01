@@ -16,7 +16,7 @@ import { RemediationPlanSchema, type RemediationPlan } from '../../core/remediat
 import { serially } from '../../core/state/lock.js';
 import { snapshotDigest, type Snapshot } from '../../core/snapshot.js';
 import type { RunManifest, SnapshotDigest } from '../../core/publish-contract.js';
-import { PROJECT_NAME, WORKSPACE_NAME, EvidenceError, gcPlan, manifestBlobs, newestFirst, runListingOf, PARTIAL_MAX_AGE_MS, type AuditEntry, type Backend, type EvidenceStore, type RunListing, type StoredRun, type SnapshotRecord, type SnapshotStore, type TokenRecord, type TokenStore, type UsageRow, type WorkspaceDef, type WorkspaceStore } from './backend.js';
+import { PROJECT_NAME, WORKSPACE_NAME, EvidenceError, arrivalKey, gcPlan, nextReceivedAt, manifestBlobs, newestFirst, runListingOf, PARTIAL_MAX_AGE_MS, type AuditEntry, type Backend, type EvidenceStore, type PutMeta, type RunListing, type StoredRun, type SnapshotRecord, type SnapshotStore, type TokenRecord, type TokenStore, type UsageRow, type WorkspaceDef, type WorkspaceStore } from './backend.js';
 
 /** The part of a Postgres pool this backend uses. `pg.Pool` satisfies it; so does a pg-mem adapter. */
 export interface Db {
@@ -53,6 +53,9 @@ const MIGRATIONS: string[] = [
      input_tokens integer NOT NULL, output_tokens integer NOT NULL, estimated_usd double precision NOT NULL)`,
   // Snapshots stored before digests existed have none; the server computes it on demand.
   `ALTER TABLE sg_snapshots ADD COLUMN IF NOT EXISTS digest text`,
+  // When the server received a snapshot and who published it; snapshots stored before these existed have neither.
+  `ALTER TABLE sg_snapshots ADD COLUMN IF NOT EXISTS received_at text`,
+  `ALTER TABLE sg_snapshots ADD COLUMN IF NOT EXISTS published_by text`,
   // Test evidence. Blobs are chunked rows (bytea) so a database-only deployment needs no volume.
   `CREATE TABLE IF NOT EXISTS sg_runs (
      project text NOT NULL, run_id text NOT NULL, digest text NOT NULL, status text NOT NULL, ingested_at text NOT NULL,
@@ -79,6 +82,8 @@ interface SnapshotRow {
   origin: SnapshotRecord['origin'];
   bytes: number;
   digest?: string | null;
+  received_at?: string | null;
+  published_by?: string | null;
 }
 
 function parseDigest(text: string | null | undefined): SnapshotDigest | undefined {
@@ -99,23 +104,40 @@ const recordOf = (r: SnapshotRow): SnapshotRecord => ({
   origin: r.origin,
   bytes: Number(r.bytes),
   ...(parseDigest(r.digest) ? { digest: parseDigest(r.digest) } : {}),
+  ...(r.received_at ? { receivedAt: r.received_at } : {}),
+  ...(r.published_by ? { publishedBy: r.published_by } : {}),
 });
 
-const RECORD_COLUMNS = 'id, project, branch, commit_sha, created_at, origin, bytes, digest';
+const RECORD_COLUMNS = 'id, project, branch, commit_sha, created_at, origin, bytes, digest, received_at, published_by';
 
 function snapshotStore(db: Db): SnapshotStore {
   const records = async (project: string): Promise<SnapshotRecord[]> =>
     (await db.query<SnapshotRow>(`SELECT ${RECORD_COLUMNS} FROM sg_snapshots WHERE project = $1 ORDER BY created_at ASC, id ASC`, [project])).rows.map(recordOf);
   const store: SnapshotStore = {
-    async put(snapshot: Snapshot) {
+    async put(snapshot: Snapshot, meta?: PutMeta) {
       const body = JSON.stringify(snapshot);
       const id = `${snapshot.createdAt.replace(/[^0-9]/g, '').slice(0, 17)}-${randomBytes(3).toString('hex')}`;
       const digest = snapshotDigest(snapshot);
+      const newest = (await db.query<{ received_at: string }>('SELECT received_at FROM sg_snapshots WHERE project = $1 AND received_at IS NOT NULL ORDER BY received_at DESC LIMIT 1', [snapshot.project])).rows[0]?.received_at;
+      const receivedAt = nextReceivedAt(newest);
       await db.query(
-        'INSERT INTO sg_snapshots (id, project, branch, commit_sha, created_at, origin, bytes, body, digest) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
-        [id, snapshot.project, snapshot.branch ?? null, snapshot.commit ?? null, snapshot.createdAt, snapshot.origin, Buffer.byteLength(body), body, JSON.stringify(digest)],
+        'INSERT INTO sg_snapshots (id, project, branch, commit_sha, created_at, origin, bytes, body, digest, received_at, published_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+        [id, snapshot.project, snapshot.branch ?? null, snapshot.commit ?? null, snapshot.createdAt, snapshot.origin, Buffer.byteLength(body), body, JSON.stringify(digest), receivedAt, meta?.publishedBy ?? null],
       );
-      return { id, project: snapshot.project, ...(snapshot.branch ? { branch: snapshot.branch } : {}), ...(snapshot.commit ? { commit: snapshot.commit } : {}), createdAt: snapshot.createdAt, origin: snapshot.origin, bytes: Buffer.byteLength(body), digest };
+      return { id, project: snapshot.project, ...(snapshot.branch ? { branch: snapshot.branch } : {}), ...(snapshot.commit ? { commit: snapshot.commit } : {}), createdAt: snapshot.createdAt, origin: snapshot.origin, bytes: Buffer.byteLength(body), digest, receivedAt, ...(meta?.publishedBy ? { publishedBy: meta.publishedBy } : {}) };
+    },
+    async latestOnBranch(project, branch) {
+      const rows = (await db.query<SnapshotRow>(`SELECT ${RECORD_COLUMNS} FROM sg_snapshots WHERE project = $1 AND branch = $2`, [project, branch])).rows.map(recordOf);
+      const record = rows.sort((a, b) => arrivalKey(a).localeCompare(arrivalKey(b))).at(-1);
+      if (!record) return undefined;
+      const row = (await db.query<{ body: string }>('SELECT body FROM sg_snapshots WHERE id = $1', [record.id])).rows[0];
+      if (!row) return undefined;
+      try {
+        const snapshot = JSON.parse(row.body) as Snapshot;
+        return { record: record.digest ? record : { ...record, digest: snapshotDigest(snapshot) }, snapshot };
+      } catch {
+        return undefined;
+      }
     },
     async latest(project) {
       const all = await records(project);
