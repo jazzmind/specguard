@@ -125,7 +125,7 @@ describe('JVM manifest bumps', () => {
   it('matches lockfile lines by group:artifact and ignores comments and the empty= line', () => {
     expect(pair('gradle.lockfile', 'gradle.lockfile.before', 'gradle.lockfile.after')).toEqual({ changes: [{ package: GUAVA, from: '31.1.0', to: '31.1.1', bump: 'patch' }], refusals: [] });
     expect(pair('gradle.lockfile', 'gradle.lockfile.before', 'gradle.lockfile-minor.after').changes).toEqual([{ package: GUAVA, from: '31.1.0', to: '31.2.0', bump: 'minor' }]);
-    expect(classifyJvmManifest('gradle.lockfile', '# a\ng:a:1.0.0=x\nempty=y\n', '# b\ng:a:1.0.0=x\nempty=z\n')).toEqual({ changes: [], refusals: [] });
+    expect(classifyJvmManifest('gradle.lockfile', '# a\ng:a:1.0.0=x\nempty=y\n', '# b\ng:a:1.0.1=x\nempty=z\n')).toEqual({ changes: [{ package: 'g:a', from: '1.0.0', to: '1.0.1', bump: 'patch' }], refusals: [] });
   });
 
   // [claims: capabilities/jvm-manifest-bumps#new-dependency-never-bump]

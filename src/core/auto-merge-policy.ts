@@ -9,6 +9,7 @@
 import path from 'node:path';
 
 import type { Verdict } from './behavior-verdict.js';
+import { classifyJvmManifest, isJvmManifestFile, worstJvmBump, type JvmResult } from './jvm-manifest-bump.js';
 
 /** Files a dependency fix may change and still be auto-merged: manifests and lockfiles, nothing else. */
 const MANIFESTS = new Set([
@@ -19,7 +20,7 @@ const MANIFESTS = new Set([
 
 export const isManifestFile = (file: string): boolean => {
   const base = path.posix.basename(file.replace(/\\/g, '/'));
-  return MANIFESTS.has(base) || /^requirements[\w.-]*\.txt$/.test(base);
+  return MANIFESTS.has(base) || isJvmManifestFile(file) || /^requirements[\w.-]*\.txt$/.test(base);
 };
 
 export interface AutoMergeInput {
@@ -31,6 +32,8 @@ export interface AutoMergeInput {
   /** Repo-relative paths the change touches. */
   changedFiles: string[];
   candidate: { package: string; fromVersion: string; toVersion: string; bump: 'patch' | 'minor' | 'major' | 'unknown' };
+  /** Before and after text of each changed Maven or Gradle manifest. A changed JVM manifest without it is refused. */
+  jvmManifests?: Array<{ file: string; before: string; after: string }>;
   /** Packages that are never auto-merged. */
   denyPackages?: string[];
   /** Allow minor bumps at version 1.0 or later. Default true; patch is always allowed. */
@@ -59,6 +62,8 @@ export function majorOf(version: string): number | undefined {
   return m ? Number(m[1]) : undefined;
 }
 
+const BUMP_RANK = { patch: 1, minor: 2, major: 3, unknown: 4 } as const;
+
 export function autoMergeDecision(i: AutoMergeInput): AutoMergeDecision {
   const failed: string[] = [];
   const no = (why: string): void => void failed.push(why);
@@ -71,12 +76,26 @@ export function autoMergeDecision(i: AutoMergeInput): AutoMergeDecision {
   if (i.changedFiles.length === 0) no('the change touches no files');
   if (outside.length > 0) no(`the change touches files other than manifests and lockfiles: ${outside.slice(0, 3).join(', ')}${outside.length > 3 ? ', ...' : ''}`);
 
-  const { bump, package: pkg, toVersion } = i.candidate;
+  const jvmResults: JvmResult[] = [];
+  for (const f of i.changedFiles.filter(isJvmManifestFile)) {
+    const t = (i.jvmManifests ?? []).find((m) => m.file === f);
+    if (t) jvmResults.push(classifyJvmManifest(f, t.before, t.after));
+    else no(`${f}: manifest text not supplied, so its version change cannot be read`);
+  }
+  const jvm = jvmResults.length > 0 ? worstJvmBump(jvmResults) : undefined;
+  for (const r of jvm?.reasons ?? []) no(r);
+  const { package: pkg, toVersion } = i.candidate;
+  // The worse of the candidate's bump and what the manifests show.
+  const bump = jvm && BUMP_RANK[jvm.bump] > BUMP_RANK[i.candidate.bump] ? jvm.bump : i.candidate.bump;
   if (bump === 'major' || bump === 'unknown') no(`a ${bump} version bump is not auto-merged`);
   if (bump === 'minor') {
     if (i.allowMinor === false) no('minor bumps are turned off (remediate.autoMerge.allowMinor)');
     const major = majorOf(toVersion);
     if (major === undefined || major < 1) no(`a minor bump to ${toVersion} is not auto-merged below version 1.0 (0.x minors may break)`);
+  }
+  for (const ch of jvmResults.flatMap((r) => r.changes)) {
+    if (ch.bump === 'minor' && (majorOf(ch.to) ?? 0) < 1) no(`a minor bump of ${ch.package} to ${ch.to} is not auto-merged below version 1.0 (0.x minors may break)`);
+    if (ch.package !== pkg && (i.denyPackages ?? []).includes(ch.package)) no(`${ch.package} is on remediate.autoMerge.denyPackages`);
   }
   if ((i.denyPackages ?? []).includes(pkg)) no(`${pkg} is on remediate.autoMerge.denyPackages`);
 
