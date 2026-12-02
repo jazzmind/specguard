@@ -219,6 +219,18 @@ interface XNode {
   text: string;
 }
 
+/** Whether `open` starts at `at`, ignoring case except for CDATA, without copying any text. */
+function matchesOpener(src: string, at: number, open: string): boolean {
+  if (open === '<![CDATA[') return src.startsWith(open, at);
+  for (let i = 1; i < open.length; i++) {
+    const want = open.charCodeAt(i);
+    let c = src.charCodeAt(at + i);
+    if (c >= 65 && c <= 90) c += 32; // ASCII letters only
+    if (c !== (want >= 65 && want <= 90 ? want + 32 : want)) return false;
+  }
+  return true;
+}
+
 /**
  * Drops comments, processing instructions and DOCTYPE, and keeps CDATA text without its angle brackets. One forward
  * pass: a closer that is missing once is missing for every later opener, so no opener rescans the text.
@@ -231,27 +243,22 @@ function stripMarkup(src: string): string {
     { open: '<!DOCTYPE', close: '>', keep: false },
   ];
   const unclosed = new Set<string>();
-  let out = '';
-  let at = 0;
-  for (let lt = src.indexOf('<'); lt !== -1; lt = src.indexOf('<', at)) {
-    const head = src.slice(lt, lt + 9);
-    const kind = kinds.find((k) => !unclosed.has(k.open) && head.slice(0, k.open.length).toUpperCase() === k.open.toUpperCase() && (k.open !== '<![CDATA[' || head.startsWith(k.open)));
-    if (!kind) {
-      out += src.slice(at, lt + 1);
-      at = lt + 1;
+  const parts: string[] = [];
+  let at = 0; // text before this is already in parts
+  let from = 0; // where the next opener is looked for
+  for (let lt = src.indexOf('<'); lt !== -1; lt = src.indexOf('<', from)) {
+    const kind = kinds.find((k) => !unclosed.has(k.open) && matchesOpener(src, lt, k.open));
+    const end = kind ? src.indexOf(kind.close, lt + kind.open.length) : -1;
+    if (!kind || end === -1) {
+      if (kind) unclosed.add(kind.open);
+      from = lt + 1;
       continue;
     }
-    const end = src.indexOf(kind.close, lt + kind.open.length);
-    if (end === -1) {
-      unclosed.add(kind.open);
-      out += src.slice(at, lt + 1);
-      at = lt + 1;
-      continue;
-    }
-    out += src.slice(at, lt) + (kind.keep ? src.slice(lt + kind.open.length, end).replace(/[<>]/g, '') : '');
-    at = end + kind.close.length;
+    parts.push(src.slice(at, lt), kind.keep ? src.slice(lt + kind.open.length, end).replace(/[<>]/g, '') : '');
+    at = from = end + kind.close.length;
   }
-  return out + src.slice(at);
+  parts.push(src.slice(at));
+  return parts.join('');
 }
 
 /** A small XML reader that checks well-formedness: elements and their text; attributes are dropped. Undefined when malformed. */
