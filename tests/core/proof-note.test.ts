@@ -507,6 +507,5 @@ describe('per-row origin [proof-store]', () => {
     const merged = mergeNotes(a, b);
     expect(originsOf(merged)).toEqual({ 'capabilities/x#a': 'ci' });
     expect(merged.rows[0].runId).toBe('r2');
-    expect(merged.rows[0].origin).toBeUndefined();
   });
 });

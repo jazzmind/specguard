@@ -43,6 +43,8 @@ export interface NoteRow {
   /** Commit where this evidence was earned (== ProofNote.commit for rows earned in this run). */
   provedAt: string;
   ingestedAt: string;
+  /** Kind of run that produced this row. Absent in notes written before it existed: the note header decides then. */
+  origin?: 'local' | 'ci';
   /** Changed claims only: red->green by construction (change protocol). */
   sensitivity?: { kind: 'red-green'; red: 'fail' | 'error'; tests: number } | { kind: 'mutation'; score: number; killed: number };
 }
@@ -151,6 +153,7 @@ export const NoteRowSchema = z.looseObject({
   evidence: z.enum(PROOF_EVIDENCE).optional(),
   provedAt: z.string(),
   ingestedAt: z.string(),
+  origin: z.enum(['local', 'ci']).optional(),
   sensitivity: z
     .discriminatedUnion('kind', [
       z.looseObject({ kind: z.literal('red-green'), red: z.enum(['fail', 'error']), tests: nonNegInt }),
@@ -297,8 +300,14 @@ export function noteDigest(serialized: string): string {
   return createHash('sha256').update(serialized, 'utf8').digest('hex');
 }
 
-/** Ledger rows -> note rows + files table. Only rows fresh at `commit` are passed in (the caller filters). */
-export function compactLedger(ledger: ProofLedger, opts: { commit: string; deps?: string }): Pick<ProofNote, 'files' | 'rows' | 'deps'> {
+/** The origin a note's header gives its rows that carry none of their own. */
+const headerOrigin = (note: ProofNote): 'local' | 'ci' => (note.ci.event === 'local' ? 'local' : 'ci');
+
+/**
+ * Ledger rows -> note rows + files table. Only rows fresh at `commit` are passed in (the caller filters).
+ * `origin` is the kind of run writing the note; it is stamped on every row.
+ */
+export function compactLedger(ledger: ProofLedger, opts: { commit: string; deps?: string; origin?: 'local' | 'ci' }):Pick<ProofNote, 'files' | 'rows' | 'deps'> {
   const files: Record<string, string> = {};
   const rows: NoteRow[] = [];
   for (const key of Object.keys(ledger.proofs).sort(cmp)) {
@@ -324,6 +333,7 @@ export function compactLedger(ledger: ProofLedger, opts: { commit: string; deps?
         ...(proof.evidence !== undefined && { evidence: proof.evidence }),
         provedAt: proof.repoSha ?? opts.commit,
         ingestedAt: proof.ingestedAt,
+        ...(opts.origin !== undefined && { origin: opts.origin }),
       });
     }
   }
@@ -331,7 +341,7 @@ export function compactLedger(ledger: ProofLedger, opts: { commit: string; deps?
   return { files: canonical(files) as Record<string, string>, rows, ...(opts.deps !== undefined && { deps: opts.deps }) };
 }
 
-/** Note -> ProofLedger with origin 'ci', repoSha = provedAt, fileHashes rehydrated, layers rebuilt via mergeLayerRecord. */
+/** Note -> ProofLedger with each row's own origin (the header's when it has none), repoSha = provedAt, fileHashes rehydrated, layers rebuilt via mergeLayerRecord. */
 export function expandNote(note: ProofNote): ProofLedger {
   const proofs: Record<string, ProofRecord> = {};
   for (const row of [...note.rows].sort(rowOrder)) {
@@ -352,7 +362,7 @@ export function expandNote(note: ProofNote): ProofLedger {
       exercised: row.exercised,
       counterexamples: row.counterexamples,
       ...(row.evidence !== undefined && { evidence: row.evidence }),
-      origin: note.ci.event === 'local' ? 'local' : 'ci',
+      origin: row.origin ?? headerOrigin(note),
       ...(note.ci.repo !== undefined && { repo: note.ci.repo }),
       ...(note.ci.ref !== undefined && { branch: note.ci.ref }),
       ...(note.ci.actor !== undefined && { actor: note.ci.actor }),
@@ -420,7 +430,9 @@ export function mergeNotes(existing: ProofNote, incoming: ProofNote): ProofNote 
   // Each chosen row keeps the hashes of the note it came from.
   const chosen = new Map<string, { row: NoteRow; note: ProofNote }>();
   for (const source of [older, newer]) {
-    for (const row of source.rows) {
+    for (const unstamped of source.rows) {
+      // A row without its own origin takes its source note's header origin now: the merged note has one header.
+      const row: NoteRow = unstamped.origin === undefined ? { ...unstamped, origin: headerOrigin(source) } : unstamped;
       const key = `${row.claim}\u0000${row.layer}`;
       const held = chosen.get(key);
       chosen.set(key, !held || chooseRow(held.row, row) === row ? { row, note: source } : held);

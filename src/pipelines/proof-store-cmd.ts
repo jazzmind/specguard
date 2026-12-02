@@ -205,7 +205,7 @@ export async function runProofPublish(config: SpecGuardConfig, opts: ProofPublis
 
   const eff = await loadEffectiveLedger(config, { localOrigin: inCi ? 'stored' : 'local', withFreshness: true, head: info.commit });
   const fresh = freshLedger(eff, { includeLocal: provisional });
-  const compact = compactLedger(fresh, { commit: info.commit, deps: dependencyFingerprint(root) });
+  const compact = compactLedger(fresh, { commit: info.commit, deps: dependencyFingerprint(root), origin: provisional ? 'local' : 'ci' });
   if (compact.rows.length === 0) return refuse(`no ${provisional ? '' : 'CI '}evidence is fresh at ${info.commit.slice(0, 7)}: run the tests and ingest the results first (specguard test run)`);
 
   const dirty = changedFiles(root).filter((f) => compact.files[f] !== undefined);

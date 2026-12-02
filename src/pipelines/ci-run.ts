@@ -871,7 +871,7 @@ export async function runCi(config: SpecGuardConfig, ctx: CiContext, opts: CiRun
 
   // ---- 10. the note -----------------------------------------------------------
   if (info && writeNote) {
-    const compact = compactLedger(freshLedger(eff, { includeLocal: local }), { commit: info.commit, deps: dependencyFingerprint(root) });
+    const compact = compactLedger(freshLedger(eff, { includeLocal: local }), { commit: info.commit, deps: dependencyFingerprint(root), origin: local ? 'local' : 'ci' });
     const carried = eff.noteApprovals.filter((a) => {
       const now2 = hashAt(info.commit, a.claim);
       return now2 !== undefined && now2.slice(0, 16) === a.hash;
