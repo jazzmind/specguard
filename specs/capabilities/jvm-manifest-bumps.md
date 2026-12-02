@@ -9,10 +9,14 @@ sources:
   - "src/core/jvm-manifest-bump.ts"
 tests:
   - "tests/core/jvm-manifest-bump.test.ts"
+  - "tests/core/jvm-manifest-bump-review.test.ts"
+  - "tests/helpers/timing.ts"
   - "tests/fixtures/jvm-manifest-bump/**"
 docs: []
 history:
   - 2026-12-01-brief-for-request-7-sg-3-the-auto-merge
+  - 2026-12-02-brief-for-request-59-jvm-manifest-parser-timing-tests
+  - 2026-12-02-brief-for-request-59-jvm-manifest-parser
 ---
 
 # JVM Manifest Version Bumps
@@ -22,11 +26,14 @@ history:
 
 This capability is a pure parser. Given the before and after text of one JVM manifest, it reports every dependency whose version changed and classifies each change as patch, minor or major. When it cannot be sure, it refuses and gives a reason. The gate (owned by `security-and-remediation`, claim `auto-merge-policy`) counts these four files as manifests only when it has their text, and it combines the parser's result with the candidate's bump. When the two disagree, the worse one wins, and a refusal counts as an unknown bump, which is never auto-merged.
 
+The parser runs inside the gate on every dependency fix, so it must stay linear on hostile input up to its size bound. The tests that prove this must hold on a busy machine as well as an idle one: they judge the parser's growth with input size, not a fixed wall-clock figure that machine load can break.
+
 ## Users & Journeys
 - A maintainer of a Maven service runs `specguard remediate --pr --auto-merge`. A Log4j patch bump held in `<log4j.version>` is classified as a patch, and the pull request is armed for auto-merge when every other condition holds.
 - A maintainer of a Gradle Kotlin project sees a minor bump in `build.gradle.kts` and its matching `gradle.lockfile` line both classified as minor at 1.x, so the change is eligible.
 - A fix that pins a transitive dependency by adding a new `dependencyManagement` entry is reported as a new dependency, not a bump. The gate lists the reason and a person merges it.
 - A `pom.xml` that imports a Spring Boot BOM, or a Gradle file that uses `1.+` or `[1.0,2.0)`, is refused with a reason that names the construct. A person decides whether the parser should be widened.
+- A maintainer runs `npm test` while a build or a container runs beside it. The parser timing tests pass, because they compare the parser against itself at two input sizes rather than against the clock. When a change makes the parser rescan its input, the same tests fail on any machine.
 
 ## Requirements
 - [ ] `classifyJvmManifest(file, before, after)` accepts a file whose base name is `pom.xml`, `build.gradle`, `build.gradle.kts` or `gradle.lockfile` (any directory, either slash style) and returns `{ changes, refusals }`, where each change is `{ package: "group:artifact", from, to, bump }` and each refusal is `{ package?, reason }`. Any other file name returns one refusal naming the file. The function never throws, never reads the disk and never runs a command <!-- claim: jvm-entry-contract -->
@@ -42,6 +49,7 @@ This capability is a pure parser. Given the before and after text of one JVM man
 - [ ] `worstJvmBump(results)` folds the results for several files into one bump. Any refusal makes it `unknown`, otherwise the largest of the changes wins (major over minor over patch). No changes and no refusals also gives `unknown`. It returns every refusal reason so the gate can list them <!-- claim: worst-bump-fold -->
 - [ ] The auto-merge gate counts `pom.xml`, `build.gradle`, `build.gradle.kts` and `gradle.lockfile` as manifests. When the gate is given each changed JVM manifest's before and after text, it uses the worse of the candidate's bump and `worstJvmBump`, and it lists each refusal as a failed rule. A changed JVM manifest without its text is refused with a reason. The gate's other inputs and rules behave exactly as before, which the existing auto-merge tests prove unchanged <!-- claim: gate-reads-jvm-manifests -->
 - [ ] An auto-merge decision built from the fixture diffs is eligible for the patch and property-held patch fixtures (all other conditions clean), eligible for the 1.x minor fixture, and not eligible for the major, new-dependency, range and BOM fixtures, each with a failed rule naming why <!-- claim: gate-fixture-decisions -->
+- [ ] On every hostile or oversized input shape the tests exercise (chained property expansion past the cap, tens of thousands of `platform()` calls, unterminated comments, CDATA, processing instructions, DOCTYPE and tag names, `require`, `prefer` and `strictly` blocks padded to just under the 1 000 000-character bound, and the over-long Gradle line), the parser's running time grows no faster than linearly with input size. Each timed test measures, in the same test and with a monotonic clock, the full-size input and an input of the same shape one tenth the size, and requires the full-size time to be under 20 times the smaller time, the smaller floored at 5 ms so timer noise cannot fail it. Where that ratio is not stable for a shape, the test may instead assert an absolute ceiling of at most 10 000 ms, and says in a comment why the ratio was not used. No timed test in this capability asserts a fixed budget of 1 000 ms, and a parser that rescans its input once per character fails every timed test <!-- claim: linear-time-on-bounded-input -->
 
 ## Out of Scope
 - Supplying before and after manifest text from `src/pipelines/remediate/**` to the gate. Until a follow-up wires it in, a JVM fix is refused with "manifest text not supplied", which is no change from today, where these files are refused as non-manifests.
@@ -50,3 +58,7 @@ This capability is a pure parser. Given the before and after text of one JVM man
 - Gradle map notation, `dependencies { constraints { } }`, and Kotlin `extra[...]` lookups beyond a plain same-file assignment.
 - Multi-module reactor builds where a child module's version comes from a parent `pom.xml` in the same change.
 - Changing the gate's other inputs or rules (SG-4 follows in the same file), the `MANIFESTS` entries for other ecosystems, or the `editPom`/`editGradle` fix logic.
+- Any change to `src/core/jvm-manifest-bump.ts` or other product code. If a timed test still fails under the ratio on an idle machine, that is a real regression and stops for a person rather than being hidden by a looser ceiling.
+- The same fixed-budget pattern in `tests/core/redact.test.ts` (capability `requirement-history`, 1 500 ms) and `tests/client/client.test.ts` (capability `team-server`, 2 000 ms). Those are a later request if wanted.
+- Spawned-process hook latency tests under `tests/hooks/` and `tests/e2e/`; those belong to the hook-latency part of request #56.
+- Vitest `retry` on these tests. Retrying a flaky budget hides the flake instead of removing it.
