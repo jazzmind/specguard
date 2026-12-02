@@ -16,7 +16,7 @@ import { RemediationPlanSchema, type RemediationPlan } from '../../core/remediat
 import { serially } from '../../core/state/lock.js';
 import { snapshotDigest, type Snapshot } from '../../core/snapshot.js';
 import type { RunManifest, SnapshotDigest } from '../../core/publish-contract.js';
-import { PROJECT_NAME, WORKSPACE_NAME, EvidenceError, arrivalKey, gcPlan, nextReceivedAt, manifestBlobs, newestFirst, runListingOf, PARTIAL_MAX_AGE_MS, type AuditEntry, type Backend, type EvidenceStore, type PutMeta, type RunListing, type StoredRun, type SnapshotRecord, type SnapshotStore, type TokenRecord, type TokenStore, type UsageRow, type WorkspaceDef, type WorkspaceStore } from './backend.js';
+import { PROJECT_NAME, WORKSPACE_NAME, DEFAULT_BRANCHES, EvidenceError, arrivalKey, gcPlan, nextReceivedAt, manifestBlobs, newestFirst, runListingOf, PARTIAL_MAX_AGE_MS, type AuditEntry, type Backend, type EvidenceStore, type PutMeta, type RunListing, type StoredRun, type SnapshotRecord, type SnapshotStore, type TokenRecord, type TokenStore, type UsageRow, type WorkspaceDef, type WorkspaceStore } from './backend.js';
 
 /** The part of a Postgres pool this backend uses. `pg.Pool` satisfies it; so does a pg-mem adapter. */
 export interface Db {
@@ -24,7 +24,6 @@ export interface Db {
   end(): Promise<void>;
 }
 
-const DEFAULT_BRANCHES = ['main', 'master'];
 const MAX_RETRIES = 12;
 
 /** Run once, in order; each statement is idempotent. */
@@ -118,12 +117,16 @@ function snapshotStore(db: Db): SnapshotStore {
       const body = JSON.stringify(snapshot);
       const id = `${snapshot.createdAt.replace(/[^0-9]/g, '').slice(0, 17)}-${randomBytes(3).toString('hex')}`;
       const digest = snapshotDigest(snapshot);
-      const newest = (await db.query<{ received_at: string }>('SELECT received_at FROM sg_snapshots WHERE project = $1 AND received_at IS NOT NULL ORDER BY received_at DESC LIMIT 1', [snapshot.project])).rows[0]?.received_at;
-      const receivedAt = nextReceivedAt(newest);
-      await db.query(
-        'INSERT INTO sg_snapshots (id, project, branch, commit_sha, created_at, origin, bytes, body, digest, received_at, published_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
-        [id, snapshot.project, snapshot.branch ?? null, snapshot.commit ?? null, snapshot.createdAt, snapshot.origin, Buffer.byteLength(body), body, JSON.stringify(digest), receivedAt, meta?.publishedBy ?? null],
-      );
+      // Stamping and inserting happen together, so two publishes cannot be stamped in the wrong order.
+      const receivedAt = await serially(`snapshots:${snapshot.project}`, async () => {
+        const newest = (await db.query<{ received_at: string }>('SELECT received_at FROM sg_snapshots WHERE project = $1 AND received_at IS NOT NULL ORDER BY received_at DESC LIMIT 1', [snapshot.project])).rows[0]?.received_at;
+        const stamp = nextReceivedAt(newest);
+        await db.query(
+          'INSERT INTO sg_snapshots (id, project, branch, commit_sha, created_at, origin, bytes, body, digest, received_at, published_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+          [id, snapshot.project, snapshot.branch ?? null, snapshot.commit ?? null, snapshot.createdAt, snapshot.origin, Buffer.byteLength(body), body, JSON.stringify(digest), stamp, meta?.publishedBy ?? null],
+        );
+        return stamp;
+      });
       return { id, project: snapshot.project, ...(snapshot.branch ? { branch: snapshot.branch } : {}), ...(snapshot.commit ? { commit: snapshot.commit } : {}), createdAt: snapshot.createdAt, origin: snapshot.origin, bytes: Buffer.byteLength(body), digest, receivedAt, ...(meta?.publishedBy ? { publishedBy: meta.publishedBy } : {}) };
     },
     async latestOnBranch(project, branch) {

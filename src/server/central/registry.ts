@@ -16,7 +16,7 @@ import type { PlanStore } from '../../core/state/plan-store.js';
 import type { TraceModel } from '../../core/trace.js';
 import type { LlmConfig, SpecGuardConfig } from '../../core/types.js';
 import { UNRESOLVED, type RemediationPlan } from '../../core/remediation-schema.js';
-import { PROJECT_NAME, type Backend, type PutMeta, type SnapshotRecord } from './backend.js';
+import { DEFAULT_BRANCHES, PROJECT_NAME, type Backend, type PutMeta, type SnapshotRecord } from './backend.js';
 import { localProject } from '../project.js';
 import type { ProjectInfo, ProjectRegistry, ProjectSource, PublishResult } from '../project.js';
 
@@ -134,7 +134,8 @@ export function centralRegistry(opts: CentralRegistryOptions): CentralRegistry {
     latestOnBranch: (project, branch) => (PROJECT_NAME.test(project) ? backend.snapshots.latestOnBranch(project, branch) : Promise.resolve(undefined)),
     async publish(snapshot, meta) {
       const record = await backend.snapshots.put(snapshot, meta);
-      if (snapshot.plans[0]) {
+      // The project plan store is the default branch's: another branch's plan is kept in its snapshot, not merged here.
+      if (snapshot.plans[0] && (!snapshot.branch || DEFAULT_BRANCHES.includes(snapshot.branch))) {
         const plans = backend.plans(snapshot.project);
         const incoming = snapshot.plans[0];
         const stored = await plans.read(incoming.id);
