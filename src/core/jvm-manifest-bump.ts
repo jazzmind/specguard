@@ -202,7 +202,7 @@ function parseXml(src: string): XNode | undefined {
   const top: XNode = { name: '', kids: [], text: '' };
   const stack: XNode[] = [top];
   let at = 0;
-  for (const m of body.matchAll(/<(\/?)([\w:.-]+)((?:"[^"]*"|'[^']*'|[^<>"'])*?)(\/?)>|([^<>]+)/g)) {
+  for (const m of body.matchAll(/<(\/?)([\w:.-]+)(?=[\s/>])((?:"[^"]*"|'[^']*'|[^<>"'])*?)(\/?)>|([^<>]+)/g)) {
     if (m.index !== at) return undefined; // a stray < or >
     at = m.index + m[0].length;
     const cur = stack.at(-1)!;
