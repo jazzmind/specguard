@@ -41,7 +41,7 @@ const VERSION = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?(.*)$/;
 type Compared = { bump: JvmBump } | { refusal: string };
 
 /** Ranges and dynamic versions: Maven `[1,2)` / `(,1.5]`, Gradle `1.+`, `+`, `latest.*`. */
-const isRange = (v: string): boolean => /^[[(]/.test(v) || v.includes(',') || v.endsWith('+') || v.startsWith('latest.');
+const isRange = (v: string): boolean => /^[[(]/.test(v) || v.includes(',') || v.endsWith('+') || v.includes('!!') || v.startsWith('latest.');
 
 function compareVersions(from: string, to: string): Compared {
   const a = VERSION.exec(from);
@@ -161,13 +161,44 @@ interface XNode {
   text: string;
 }
 
+/**
+ * Drops comments, processing instructions and DOCTYPE, and keeps CDATA text without its angle brackets. One forward
+ * pass: a closer that is missing once is missing for every later opener, so no opener rescans the text.
+ */
+function stripMarkup(src: string): string {
+  const kinds = [
+    { open: '<!--', close: '-->', keep: false },
+    { open: '<![CDATA[', close: ']]>', keep: true },
+    { open: '<?', close: '?>', keep: false },
+    { open: '<!DOCTYPE', close: '>', keep: false },
+  ];
+  const unclosed = new Set<string>();
+  let out = '';
+  let at = 0;
+  for (let lt = src.indexOf('<'); lt !== -1; lt = src.indexOf('<', at)) {
+    const head = src.slice(lt, lt + 9);
+    const kind = kinds.find((k) => !unclosed.has(k.open) && head.slice(0, k.open.length).toUpperCase() === k.open.toUpperCase() && (k.open !== '<![CDATA[' || head.startsWith(k.open)));
+    if (!kind) {
+      out += src.slice(at, lt + 1);
+      at = lt + 1;
+      continue;
+    }
+    const end = src.indexOf(kind.close, lt + kind.open.length);
+    if (end === -1) {
+      unclosed.add(kind.open);
+      out += src.slice(at, lt + 1);
+      at = lt + 1;
+      continue;
+    }
+    out += src.slice(at, lt) + (kind.keep ? src.slice(lt + kind.open.length, end).replace(/[<>]/g, '') : '');
+    at = end + kind.close.length;
+  }
+  return out + src.slice(at);
+}
+
 /** A small XML reader that checks well-formedness: elements and their text; attributes are dropped. Undefined when malformed. */
 function parseXml(src: string): XNode | undefined {
-  const body = src
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, t: string) => t.replace(/[<>]/g, ''))
-    .replace(/<\?[\s\S]*?\?>/g, '')
-    .replace(/<!DOCTYPE[^>]*>/gi, '');
+  const body = stripMarkup(src);
   const top: XNode = { name: '', kids: [], text: '' };
   const stack: XNode[] = [top];
   let at = 0;
@@ -276,8 +307,10 @@ function classifyPom(before: string, after: string, c: Collector, file: string):
 // build.gradle and build.gradle.kts
 
 const DEP = /(['"])([\w.-]+):([\w.-]+):((?:[^'":@\s$]|\$\{[^}]*\}|\$(?!\{))+)((?:[:@][^'"\s]*)?)\1/g;
+const DEP_WHOLE = new RegExp(`^(?:${DEP.source})$`);
+const COORD = /(['"])([\w.-]+):([\w.-]+):([^'"\n]*)\1/g;
 const PLATFORM = /\b(enforcedPlatform|platform)\s*\(\s*(['"])([^'"]*)\2\s*\)/g;
-const CONSTRAINT = /\b(strictly|require|prefer)\s*\(?\s*(['"])([^'"]*)\2|\brejectAll\s*\(/g;
+const CONSTRAINT = /\b(strictly|require|prefer)\s*(?:\(\s*)?(['"])([^'"]*)\2|\brejectAll\s*\(/g;
 const ASSIGN = /\b(\w+)\s*=\s*(['"])([^'"\n]*)\2|\bextra\s*\[\s*(['"])(\w+)\4\s*\]\s*=\s*(['"])([^'"\n]*)\6/g;
 
 interface Gradle {
@@ -285,10 +318,12 @@ interface Gradle {
   deps: Map<string, Entry>;
   platforms: Map<string, string>;
   constraints: string[];
+  /** Quoted `group:artifact:` strings whose version the DEP pattern cannot read. */
+  unreadable: string[];
 }
 
 function readGradle(src: string): Gradle {
-  const g: Gradle = { vars: new Map(), deps: new Map(), platforms: new Map(), constraints: [] };
+  const g: Gradle = { vars: new Map(), deps: new Map(), platforms: new Map(), constraints: [], unreadable: [] };
   for (const m of src.matchAll(ASSIGN)) {
     const name = m[1] ?? m[5];
     const value = m[3] ?? m[7];
@@ -301,6 +336,7 @@ function readGradle(src: string): Gradle {
     rest = rest.replace(m[0], ' '.repeat(m[0].length));
   }
   for (const m of src.matchAll(CONSTRAINT)) g.constraints.push(m[1] ? `${m[1]}("${m[3]}")` : 'rejectAll');
+  for (const m of rest.matchAll(COORD)) if (!DEP_WHOLE.test(m[0])) g.unreadable.push(m[4]!);
   const count = new Map<string, number>();
   for (const m of rest.matchAll(DEP)) {
     const pkg = `${m[2]}:${m[3]}`;
@@ -337,6 +373,10 @@ function classifyGradle(before: string, after: string, c: Collector): void {
 
   // A dynamic version or a constraint block is refused whether or not it changed.
   for (const k of new Set([...a.constraints, ...b.constraints])) c.refuse(`it uses a ${k} version constraint, which the parser does not read`);
+
+  for (const v of new Set([...a.unreadable, ...b.unreadable])) {
+    c.refuse(isRange(v.trim()) || /[[(]/.test(v) ? `it uses the version range or dynamic version ${v}` : `a dependency version the parser cannot read: ${v}`);
+  }
 
   const platformText = (g: Gradle, key: string): string => {
     const m = /^(\w+)\((.*)\)$/.exec(key)!;
