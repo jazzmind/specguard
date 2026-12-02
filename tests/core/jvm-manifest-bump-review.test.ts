@@ -83,10 +83,10 @@ describe('review round: edit accounting, package match and bounded expansion', (
 
   // [claims: capabilities/jvm-manifest-bumps#pom-property-bump]
   it('refuses a pom.xml whose chained properties expand past the cap, in linear time', () => {
-    const chain = (leaf: string, deps = 4000): string => {
+    const chain = (leaf: string, count = 4000): string => {
       let props = `<p3>${leaf}</p3>`;
       for (let i = 2; i >= 0; i -= 1) props += `<p${i}>${ref(`p${i + 1}`).repeat(100)}</p${i}>`;
-      const deps = Array.from({ length: deps }, (_, i) => `<dependency><groupId>g</groupId><artifactId>a${i}</artifactId><version>${ref('p0')}</version></dependency>`).join('');
+      const deps = Array.from({ length: count }, (_, i) => `<dependency><groupId>g</groupId><artifactId>a${i}</artifactId><version>${ref('p0')}</version></dependency>`).join('');
       return `<project><properties>${props}</properties><dependencies>${deps}</dependencies></project>`;
     };
     const after = chain('1'.repeat(500));
