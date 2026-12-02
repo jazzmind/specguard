@@ -1,0 +1,115 @@
+{
+  "version": 1,
+  "title": "SpecGuard",
+  "overview": "Teams keep the intent behind their code as the source of truth, and can prove at any moment that the code still delivers it.",
+  "groups": [
+    {
+      "id": "intent-written-and-approved",
+      "title": "Intent is written down and approved",
+      "order": 0
+    },
+    {
+      "id": "code-proven-to-deliver",
+      "title": "Code is proven to deliver the intent",
+      "order": 1
+    },
+    {
+      "id": "drift-and-risk-caught",
+      "title": "Drift and risk are caught and fixed",
+      "order": 2
+    },
+    {
+      "id": "works-where-teams-work",
+      "title": "It works where teams work",
+      "order": 3
+    },
+    {
+      "id": "one-dependable-engine",
+      "title": "One dependable engine",
+      "order": 4
+    }
+  ],
+  "journeys": [],
+  "placements": [
+    {
+      "ref": "specguard:capabilities/spec-authoring",
+      "group": "intent-written-and-approved",
+      "order": 0
+    },
+    {
+      "ref": "specguard:capabilities/intent-approval",
+      "group": "intent-written-and-approved",
+      "order": 1
+    },
+    {
+      "ref": "specguard:capabilities/requirement-history",
+      "group": "intent-written-and-approved",
+      "order": 2
+    },
+    {
+      "ref": "specguard:capabilities/spec-first-changes",
+      "group": "intent-written-and-approved",
+      "order": 3
+    },
+    {
+      "ref": "specguard:capabilities/conformance-testing",
+      "group": "code-proven-to-deliver",
+      "order": 0
+    },
+    {
+      "ref": "specguard:capabilities/test-strength",
+      "group": "code-proven-to-deliver",
+      "order": 1
+    },
+    {
+      "ref": "specguard:capabilities/coverage-and-mutation",
+      "group": "code-proven-to-deliver",
+      "order": 2
+    },
+    {
+      "ref": "specguard:capabilities/agentic-verification",
+      "group": "code-proven-to-deliver",
+      "order": 3
+    },
+    {
+      "ref": "specguard:capabilities/proof-store",
+      "group": "code-proven-to-deliver",
+      "order": 4
+    },
+    {
+      "ref": "specguard:capabilities/traceability-and-drift",
+      "group": "drift-and-risk-caught",
+      "order": 0
+    },
+    {
+      "ref": "specguard:capabilities/security-and-remediation",
+      "group": "drift-and-risk-caught",
+      "order": 1
+    },
+    {
+      "ref": "specguard:capabilities/integration-surfaces",
+      "group": "works-where-teams-work",
+      "order": 0
+    },
+    {
+      "ref": "specguard:capabilities/workspaces",
+      "group": "works-where-teams-work",
+      "order": 1
+    },
+    {
+      "ref": "specguard:capabilities/team-server",
+      "group": "works-where-teams-work",
+      "order": 2
+    },
+    {
+      "ref": "specguard:capabilities/documentation-api",
+      "group": "works-where-teams-work",
+      "order": 3
+    },
+    {
+      "ref": "specguard:capabilities/platform-foundation",
+      "group": "one-dependable-engine",
+      "order": 0
+    }
+  ]
+}

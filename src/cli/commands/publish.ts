@@ -19,6 +19,8 @@ export interface PublishCliOpts extends GlobalOpts {
   maxEvidenceMb?: string | number;
   skipOversized?: boolean;
   progressJson?: boolean;
+  branch?: string;
+  runner?: string;
 }
 
 /** `--evidence` / `--evidence=all|summary` to a mode; throws on anything else. */
@@ -60,6 +62,8 @@ export async function publishCommand(opts: PublishCliOpts): Promise<void> {
       maxEvidenceMb,
       skipOversized: opts.skipOversized,
       progressJson: opts.progressJson,
+      ...(opts.branch ? { branch: opts.branch } : {}),
+      ...(opts.runner ? { runner: opts.runner } : {}),
     }),
     opts,
   );

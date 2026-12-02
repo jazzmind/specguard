@@ -19,11 +19,34 @@ export interface SnapshotRecord {
   bytes: number;
   /** What the content hashes to, computed by the server on put (never taken from a client); computed on demand for older snapshots. */
   digest?: SnapshotDigest;
+  /** When the server received it (its own clock, strictly increasing within a project). Absent on snapshots stored before it was kept. */
+  receivedAt?: string;
+  /** Who published it: the caller's identity as the server saw it. */
+  publishedBy?: string;
 }
+
+/** The server's side of a put: what it knows that the snapshot does not say. */
+export interface PutMeta {
+  publishedBy?: string;
+}
+
+/**
+ * The time to stamp a snapshot as received: now, but never at or before the project's previous stamp, so "received last"
+ * is a strict order even for two publishes in the same millisecond.
+ */
+export function nextReceivedAt(previous: string | undefined, now: number = Date.now()): string {
+  const last = previous ? Date.parse(previous) : Number.NaN;
+  return new Date(Number.isFinite(last) && last >= now ? last + 1 : now).toISOString();
+}
+
+/** What orders snapshots by arrival: when the server received it, else (older snapshots) when the client says it was made. */
+export const arrivalKey = (r: Pick<SnapshotRecord, 'receivedAt' | 'createdAt' | 'id'>): string => `${r.receivedAt ?? r.createdAt}\u0000${r.id}`;
 
 export interface SnapshotStore {
   /** Keep a snapshot. Returns its record. */
-  put(snapshot: Snapshot): Promise<SnapshotRecord>;
+  put(snapshot: Snapshot, meta?: PutMeta): Promise<SnapshotRecord>;
+  /** The snapshot the server received last for exactly this branch of a project. Undefined for an unknown branch or project. */
+  latestOnBranch(project: string, branch: string): Promise<{ record: SnapshotRecord; snapshot: Snapshot } | undefined>;
   /**
    * The snapshot a project is shown from: the newest one on the default branch (`main`, else `master`), else the
    * newest of any branch. Undefined for an unknown project.
