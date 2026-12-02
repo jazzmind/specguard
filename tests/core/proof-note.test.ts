@@ -427,3 +427,86 @@ describe('proof note merge [proof-store]', () => {
     expect(serializeNote(mergeNotes(a, c))).toBe(serializeNote(mergeNotes(c, a)));
   });
 });
+
+describe('per-row origin [proof-store]', () => {
+  const T1 = '2026-10-25T01:00:00.000Z';
+  const T2 = '2026-10-25T02:00:00.000Z';
+  const localNote = (): ProofNote =>
+    note({
+      createdAt: T1,
+      ci: { provider: 'other', event: 'local' },
+      rows: [row({ claim: 'capabilities/x#a', runId: 'run-l', ingestedAt: T1 }), row({ claim: 'capabilities/x#b', runId: 'run-l', ingestedAt: T1 })],
+    });
+  const ciNote = (): ProofNote =>
+    note({ createdAt: T2, ci: { provider: 'github', event: 'push', repo: 'o/r' }, rows: [row({ claim: 'capabilities/x#a', runId: 'run-c', ingestedAt: T2 })] });
+  const originsOf = (n: ProofNote): Record<string, string | undefined> => Object.fromEntries(Object.values(expandNote(n).proofs).map((r) => [r.claim, r.origin]));
+
+  // [claims: capabilities/proof-store#note-row-origin-recorded]
+  it('accepts a row with or without origin, and keeps it through parse, serialization and trimming', () => {
+    for (const origin of [undefined, 'local', 'ci'] as const) {
+      const n = note({ rows: [row(origin ? { origin } : {})] });
+      const parsed = parseNote(serializeNote(n));
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) expect(parsed.note.rows[0].origin).toBe(origin);
+    }
+    const big = note({ rows: Array.from({ length: 3000 }, (_, i) => row({ claim: `capabilities/x#c${i}`, origin: 'local', files: [], exercised: 5, ...({ evidencePath: 'p'.repeat(400) } as object) })) });
+    const fitted = fitNote(big);
+    if ('refused' in fitted) throw new Error('refused');
+    expect(fitted.warnings.length).toBeGreaterThan(0);
+    expect(fitted.note.rows.every((r) => r.origin === 'local')).toBe(true);
+  });
+
+  // [claims: capabilities/proof-store#note-row-origin-recorded]
+  it('compactLedger stamps every row with the origin the caller names', () => {
+    const ledger = ledgerOf([
+      [record('capabilities/x#one', 'proven', {}), 'unit'],
+      [record('capabilities/x#two', 'proven', {}, { origin: 'ci' }), 'e2e'],
+    ]);
+    expect(compactLedger(ledger, { commit: COMMIT, origin: 'local' }).rows.map((r) => r.origin)).toEqual(['local', 'local']);
+    expect(compactLedger(ledger, { commit: COMMIT, origin: 'ci' }).rows.map((r) => r.origin)).toEqual(['ci', 'ci']);
+  });
+
+  // [claims: capabilities/proof-store#note-expand-origin-ci]
+  it("expandNote takes a row's own origin and falls back to the header", () => {
+    const n = note({ rows: [row({ claim: 'capabilities/x#a', origin: 'local' }), row({ claim: 'capabilities/x#b', origin: 'ci' }), row({ claim: 'capabilities/x#c' })] });
+    expect(originsOf(n)).toEqual({ 'capabilities/x#a': 'local', 'capabilities/x#b': 'ci', 'capabilities/x#c': 'ci' });
+    expect(expandNote(n).proofs['capabilities/x#a'].layers?.unit?.origin).toBe('local');
+    const local = note({ ci: { provider: 'other', event: 'local' }, rows: [row({ claim: 'capabilities/x#a' }), row({ claim: 'capabilities/x#b', origin: 'ci' })] });
+    expect(originsOf(local)).toEqual({ 'capabilities/x#a': 'local', 'capabilities/x#b': 'ci' });
+  });
+
+  // [claims: capabilities/proof-store#note-merge-keeps-row-origin]
+  it("merging a local and a CI note keeps each row's origin, in either order", () => {
+    for (const merged of [mergeNotes(localNote(), ciNote()), mergeNotes(ciNote(), localNote())]) {
+      expect(merged.ci.event).toBe('push');
+      expect(originsOf(merged)).toEqual({ 'capabilities/x#a': 'ci', 'capabilities/x#b': 'local' });
+    }
+    expect(serializeNote(mergeNotes(localNote(), ciNote()))).toBe(serializeNote(mergeNotes(ciNote(), localNote())));
+  });
+
+  // [claims: capabilities/proof-store#note-merge-keeps-row-origin]
+  it('merging a row that already has an origin does not restamp it', () => {
+    const a = note({ createdAt: T1, ci: { provider: 'other', event: 'local' }, rows: [row({ claim: 'capabilities/x#a', origin: 'ci', ingestedAt: T1 })] });
+    expect(originsOf(mergeNotes(a, ciNote()))).toEqual({ 'capabilities/x#a': 'ci' });
+  });
+
+  // Compatibility: notes written before per-row origin existed must read, serialize and merge as they did.
+  // [claims: capabilities/proof-store#note-merge-keeps-row-origin]
+  it('an old note without per-row origin expands as before, keeps its bytes and merges as before', () => {
+    const old = note({ rows: [row({ claim: 'capabilities/x#a' }), row({ claim: 'capabilities/x#b' })] });
+    const text = serializeNote(old);
+    expect(text).not.toContain('"origin"');
+    const parsed = parseNote(text);
+    if (!parsed.ok) throw new Error('parse failed');
+    expect(serializeNote(parsed.note)).toBe(text);
+    expect(noteDigest(serializeNote(parsed.note))).toBe(noteDigest(text));
+    expect(originsOf(parsed.note)).toEqual({ 'capabilities/x#a': 'ci', 'capabilities/x#b': 'ci' });
+
+    const a = note({ createdAt: T1, rows: [row({ claim: 'capabilities/x#a', runId: 'r1', ingestedAt: T1 })] });
+    const b = note({ createdAt: T2, rows: [row({ claim: 'capabilities/x#a', runId: 'r2', ingestedAt: T2 })] });
+    const merged = mergeNotes(a, b);
+    expect(originsOf(merged)).toEqual({ 'capabilities/x#a': 'ci' });
+    expect(merged.rows[0].runId).toBe('r2');
+    expect(merged.rows[0].origin).toBeUndefined();
+  });
+});

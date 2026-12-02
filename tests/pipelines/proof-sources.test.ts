@@ -189,6 +189,28 @@ describe('the effective ledger [proof-store]', () => {
   });
 });
 
+describe('row origin in the effective ledger [proof-store]', () => {
+  // [claims: capabilities/proof-store#store-effective-row-origin]
+  it('a row a CI-header note marks local stays local evidence, and a CI row stays CI', async () => {
+    const repo = await provenRepo('ci');
+    const noted = await noteThenMoveOn(repo);
+    const config = await loadConfig(repo.dir);
+    const parsed = readNote(repo.dir, resolveNotesConfig(config.proofStore), noted);
+    if (!parsed?.ok) throw new Error('note missing');
+    expect(parsed.note.ci.event).not.toBe('local');
+    const mixed = { ...parsed.note, rows: parsed.note.rows.map((r) => ({ ...r, origin: r.claim === LOGOUT ? ('local' as const) : ('ci' as const) })) };
+    const file = path.join(repo.dir, '.git', 'mixed.json');
+    writeFileSync(file, serializeNote(mixed));
+    sh(repo.dir, 'notes', '--ref=refs/notes/specguard', 'add', '-f', '-C', sh(repo.dir, 'hash-object', '-w', file), noted);
+
+    const eff = await loadEffectiveLedger(config);
+    expect(eff.ledger.proofs[LOGIN].origin).toBe('ci');
+    expect(eff.ledger.proofs[LOGOUT].origin).toBe('local');
+    for (const layer of Object.values(eff.ledger.proofs[LOGOUT].layers ?? {})) expect(layer?.origin).toBe('local');
+    expect(evidenceSourceLabel(eff, 'capabilities/auth')).toMatch(/^mixed: \d+ ci, \d+ local$/);
+  });
+});
+
 describe('check reads the notes [proof-store]', () => {
   // [claims: capabilities/proof-store#store-evidence-source]
   it('reports the evidence source per capability and on the headline when proofs come from an ancestor note', async () => {
