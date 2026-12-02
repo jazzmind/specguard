@@ -238,6 +238,40 @@ describe('JVM manifest bumps', () => {
     expect(Date.now() - start).toBeLessThan(1000);
   });
 
+  // [claims: capabilities/jvm-manifest-bumps#jvm-entry-contract]
+  it('stays linear on hostile text just under the size bound', () => {
+    const under = (text: string) => expect(text.length).toBeLessThanOrEqual(1_000_000);
+    const timed = (file: string, before: string, after: string) => {
+      under(after);
+      const start = Date.now();
+      const r = classifyJvmManifest(file, before, after);
+      expect(Date.now() - start, `${file} ${after.slice(0, 12)}`).toBeLessThan(1000);
+      return r;
+    };
+    timed('build.gradle', 'x', 'require' + '\n'.repeat(990_000) + 'x');
+    timed('build.gradle', 'x', 'prefer' + ' \n'.repeat(490_000));
+    timed('build.gradle', 'x', 'strictly(' + ' '.repeat(3_000) + '\n'.repeat(900_000));
+    timed('pom.xml', '<a/>', '<!--'.repeat(240_000));
+    timed('pom.xml', '<a/>', '<![CDATA['.repeat(110_000));
+    timed('pom.xml', '<a/>', '<?'.repeat(490_000));
+    timed('pom.xml', '<a/>', '<!DOCTYPE'.repeat(110_000));
+    expect(timed('pom.xml', '<a/>', '<!--'.repeat(240_000)).refusals.length).toBeGreaterThan(0);
+  });
+
+  // [claims: capabilities/jvm-manifest-bumps#refuse-ranges]
+  it('refuses an unchanged Gradle range written with a space, and the !! shorthand', () => {
+    for (const file of ['build.gradle', 'build.gradle.kts']) {
+      for (const odd of ['[1.0, 2.0)', '(, 1.5]', '1.0!!']) {
+        const before = `implementation 'g:a:1.0.0'\nimplementation 'g:b:${odd}'\n`;
+        const after = `implementation 'g:a:1.0.1'\nimplementation 'g:b:${odd}'\n`;
+        const r = classifyJvmManifest(file, before, after);
+        expect(r.refusals.length, `${file} ${odd}`).toBeGreaterThan(0);
+        expect(r.refusals.map((x) => x.reason).join(' '), odd).toContain(odd);
+        expect(worstJvmBump([r]).bump).toBe('unknown');
+      }
+    }
+  });
+
   // [claims: capabilities/jvm-manifest-bumps#worst-bump-fold]
   it('folds results into the worst bump, and any refusal or an empty fold is unknown', () => {
     const c = (bump: 'patch' | 'minor' | 'major') => ({ package: 'g:a', from: '1', to: '2', bump });
