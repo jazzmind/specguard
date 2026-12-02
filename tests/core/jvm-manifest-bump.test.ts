@@ -239,8 +239,12 @@ describe('JVM manifest bumps', () => {
   // [claims: capabilities/jvm-manifest-bumps#linear-time-on-bounded-input]
   it('stays linear on hostile text just under the size bound', () => {
     // Each shape is built from a repeat count; the full count keeps the text just under the 1 000 000-character bound.
-    const shapes: Array<[string, string, (n: number) => string, number]> = [
-      ['build.gradle', 'x', (n) => 'require' + '\n'.repeat(n) + 'x', 990_000],
+    // A shape may carry a ceiling in ms where the 10x ratio is not stable: the `require` run costs about 7 ms at 99 000
+    // newlines and about 50 ms at 990 000 when it follows mid-size runs, but about 400 ms when it follows only the
+    // small run (engine tier-up on the long line list), so the ratio swings between 7x and 50x on an idle machine
+    // while the growth between mid sizes stays linear. A parser that rescans per character takes about 18 000 ms here.
+    const shapes: Array<[string, string, (n: number) => string, number, number?]> = [
+      ['build.gradle', 'x', (n) => 'require' + '\n'.repeat(n) + 'x', 990_000, 5_000],
       ['build.gradle', 'x', (n) => 'prefer' + ' \n'.repeat(n), 490_000],
       ['build.gradle', 'x', (n) => 'strictly(' + ' '.repeat(n / 300) + '\n'.repeat(n), 900_000],
       ['build.gradle', 'x', (n) => `implementation 'g:a:${'1'.repeat(n)}'`, 200_000],
@@ -251,15 +255,16 @@ describe('JVM manifest bumps', () => {
       ['pom.xml', '<a/>', (n) => '<' + 'a'.repeat(n), 999_999],
       ['pom.xml', '<a/>', (n) => '</' + 'a'.repeat(n), 999_998],
     ];
-    for (const [file, before, make, size] of shapes) {
+    for (const [file, before, make, size, ceilingMs] of shapes) {
       const fullText = make(size);
       const smallText = make(size / 10);
       const label = `${file} ${fullText.slice(0, 12)}`;
       expect(fullText.length, label).toBeLessThanOrEqual(1_000_000);
-      const { result } = expectLinearGrowth(label, {
-        full: () => classifyJvmManifest(file, before, fullText),
-        small: () => classifyJvmManifest(file, before, smallText),
-      });
+      const run = { full: () => classifyJvmManifest(file, before, fullText), small: () => classifyJvmManifest(file, before, smallText) };
+      const { result } = expectLinearGrowth(
+        label,
+        ceilingMs === undefined ? run : { ...run, ceilingMs, ceilingReason: 'the 10x ratio swings between 7x and 50x on this shape' },
+      );
       expect(result.refusals.length, label).toBeGreaterThan(0);
     }
   });
