@@ -12,6 +12,7 @@ import path from 'node:path';
 
 import type { Advisory, Severity } from '../../core/advisory.js';
 import { SEVERITIES } from '../../core/advisory.js';
+import { testId } from '../../core/behavior-verdict.js';
 import { detectDependencyAdvisories } from '../../core/ecosystems/index.js';
 import { defaultRunner } from '../../core/ecosystems/types.js';
 import { ExitCode, RemediateExit } from '../../core/exit-codes.js';
@@ -41,7 +42,8 @@ import { findingIdsForKeys, linkKeysForRemediateItem, renderFindingLinksBlock, r
 import { renderPrBody } from './report.js';
 import { importingFiles, loadRegistryAt, selectTests, specsForFiles, type Selection } from './select-tests.js';
 import { armAutoMerge, ship } from './ship.js';
-import { autoMergeDecision } from '../../core/auto-merge-policy.js';
+import { autoMergeDecision, trustRungFromConfig } from '../../core/auto-merge-policy.js';
+import { findingGoneFrom, intentApprovedFromRepo, lockfilesFromDiff, manifestsFromDiff } from './gate-inputs.js';
 import { installProject, projectEcosystems } from './steps.js';
 import { resolveUserLedger } from './ledger.js';
 import { verifyPatched } from './verify.js';
@@ -335,12 +337,15 @@ async function processItem(c: ItemCtx): Promise<ItemReport> {
     const selection: Selection = selectTests(c.baseline.tests, imports, specKeys);
     rep.selectedTests = { claimTagged: selection.claimTagged, importing: selection.importing, total: selection.ids.length, files: selection.files };
 
+    // What the re-detection saw, and whether every detector ran: the auto-merge gate needs both.
+    let redetected: { advisories: Advisory[]; complete: boolean } | undefined;
     const redetect = async (): Promise<Advisory[]> => {
       if (item.changeType === 'code') {
         const after = await (deps.sast ?? ((d: string) => sast.run(d)))(projectDir);
         return after.findings.map((f) => pseudoAdvisory({ kind: 'sast', ruleId: f.ruleId, path: path.relative(wt!.dir, path.resolve(projectDir, f.path.replace(/^\/src\//, ''))).split(path.sep).join('/'), message: f.message, severity: ((): Severity => (f.severity?.toUpperCase() === 'ERROR' ? 'high' : f.severity?.toUpperCase() === 'WARNING' ? 'moderate' : 'low'))() }));
       }
       const det = await detectDependencyAdvisories(projectDir, { run: deps.run, useOsv: cfg.osv });
+      redetected = { advisories: det.advisories, complete: det.warnings.length === 0 && det.sources.length > 0 };
       return det.advisories;
     };
 
@@ -412,12 +417,21 @@ async function processItem(c: ItemCtx): Promise<ItemReport> {
     rep.pr = { url: shipped.prUrl, draft: shipped.draft, pushed: shipped.pushed, recorded: Boolean(opts.pr) };
     rep.layersLost = out.layersLost;
     if (shipped.pushed && shipped.prUrl && !shipped.draft && opts.autoMerge) {
+      const changedPaths = rep.changedFiles.map((f) => f.path);
+      const selectedIds = new Set(selection.ids);
+      const intentApproved = await intentApprovedFromRepo({ ...c.config, rootDir: root }, c.baseline.tests.filter((t) => selectedIds.has(testId(t)))).catch(() => undefined);
       const decision = autoMergeDecision({
         configEnabled: cfg.autoMerge?.enabled === true,
         flag: opts.autoMerge === true,
         changeType: item.changeType,
-        changedFiles: rep.changedFiles.map((f) => f.path),
-        candidate: item.candidate,
+        changedFiles: changedPaths,
+        candidate: { ...item.candidate, advisoryIds: item.advisories.flatMap((a) => [a.id, ...a.aliases]) },
+        shippedHead: shipped.commit,
+        findingGone: findingGoneFrom(redetected, shipped.commit),
+        intentApproved,
+        lockfiles: lockfilesFromDiff(deps.git, wt.dir, shipped.commit, changedPaths),
+        manifests: manifestsFromDiff(deps.git, wt.dir, shipped.commit, changedPaths),
+        trustRung: trustRungFromConfig(cfg.autoMerge),
         denyPackages: cfg.autoMerge?.denyPackages,
         allowMinor: cfg.autoMerge?.allowMinor,
         verdict: out.verdict.verdict,
@@ -438,6 +452,7 @@ async function processItem(c: ItemCtx): Promise<ItemReport> {
         : `Auto-merge was not armed, so a person merges this one:\n${rep.autoMerge.reasons.map((r) => `- ${r}`).join('\n')}`;
       deps.gh(['pr', 'comment', shipped.prUrl, '--body', `**SpecGuard auto-merge policy**\n\n${note}`], wt.dir); // best effort: the decision is also in the report
       c.log(`[auto-merge] ${item.branch}: ${rep.autoMerge.armed ? 'armed' : `not armed (${rep.autoMerge.reasons[0] ?? 'not eligible'})`}`);
+      if (!rep.autoMerge.armed) for (const r of rep.autoMerge.reasons.slice(1)) c.log(`[auto-merge] ${item.branch}: ${r}`);
     }
     c.log(shipped.pushed ? `[pr] ${item.branch}: ${shipped.draft ? 'draft ' : ''}PR ${shipped.prUrl ?? 'created'}` : `[branch] ${item.branch}: committed ${shipped.commit.slice(0, 8)} (not pushed)`);
     return rep;

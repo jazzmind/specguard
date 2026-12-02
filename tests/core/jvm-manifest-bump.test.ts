@@ -294,7 +294,12 @@ const base: AutoMergeInput = {
   flag: true,
   changeType: 'dependency',
   changedFiles: ['pom.xml'],
-  candidate: { package: LOG4J, fromVersion: '2.17.1', toVersion: '2.17.2', bump: 'patch' },
+  candidate: { package: LOG4J, fromVersion: '2.17.1', toVersion: '2.17.2', bump: 'patch', advisoryIds: ['GHSA-1'] },
+  findingGone: { scannedHead: 'abc123', remaining: [] },
+  shippedHead: 'abc123',
+  intentApproved: { claims: ['capabilities/a#one'], unapproved: [] },
+  lockfiles: [],
+  trustRung: 'minor',
   verdict: 'PRESERVED',
   verdictReasons: [],
   selectedTests: 3,
@@ -329,7 +334,7 @@ describe('the auto-merge gate and JVM manifests', () => {
     const refused = autoMergeDecision({ ...base, jvmManifests: [jvm('pom.xml', 'pom-range.before', 'pom-range.after')] });
     expect(refused.failed.some((f) => f.includes('[2.17,3.0)'))).toBe(true);
     // a non-JVM change is untouched by the new input
-    expect(autoMergeDecision({ ...base, changedFiles: ['package.json'], candidate: { package: 'lodash', fromVersion: '4.17.20', toVersion: '4.17.21', bump: 'patch' } })).toEqual({ eligible: true, failed: [] });
+    expect(autoMergeDecision({ ...base, changedFiles: ['package.json'], candidate: { package: 'lodash', fromVersion: '4.17.20', toVersion: '4.17.21', bump: 'patch', advisoryIds: ['GHSA-1'] }, manifests: [{ file: 'package.json', before: '{"dependencies":{"lodash":"^4.17.20"}}', after: '{"dependencies":{"lodash":"^4.17.21"}}' }] })).toEqual({ eligible: true, failed: [] });
   });
 
   // [claims: capabilities/jvm-manifest-bumps#gate-reads-jvm-manifests]
@@ -346,7 +351,7 @@ describe('the auto-merge gate and JVM manifests', () => {
     const kts: AutoMergeInput = {
       ...base,
       changedFiles: ['build.gradle.kts', 'gradle.lockfile'],
-      candidate: { package: GUAVA, fromVersion: '31.1.0', toVersion: '31.2.0', bump: 'minor' },
+      candidate: { package: GUAVA, fromVersion: '31.1.0', toVersion: '31.2.0', bump: 'minor', advisoryIds: ['GHSA-1'] },
       jvmManifests: [jvm('build.gradle.kts', 'gradle-kts-patch.before', 'gradle-kts-minor.after'), jvm('gradle.lockfile', 'gradle.lockfile.before', 'gradle.lockfile-minor.after')],
     };
     expect(autoMergeDecision(kts)).toEqual({ eligible: true, failed: [] });

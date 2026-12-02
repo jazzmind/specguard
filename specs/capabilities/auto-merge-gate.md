@@ -9,6 +9,7 @@ sources:
   - "src/core/auto-merge-policy.ts"
   - "src/core/lockfile-packages.ts"
   - "src/pipelines/remediate/index.ts"
+  - "src/pipelines/remediate/gate-inputs.ts"
   - "src/core/approvals.ts"
 tests:
   - "tests/core/auto-merge-policy.test.ts"
