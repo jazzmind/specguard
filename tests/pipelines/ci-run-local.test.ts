@@ -77,6 +77,20 @@ describe('ci run outside GitHub Actions [ci-run-local]', () => {
     }
   });
 
+  // [claims: capabilities/gate-publish-anywhere#runner-does-not-certify]
+  it('cannot write a CI-stamped proof note: a local run is plainly local', async () => {
+    const s = await scenario();
+    const config = await loadConfig(s.repo.dir);
+    const r = await runCi(config, laptop(), { now: NOW }, { env: {}, sleep: noSleep });
+    expect(r.note).toMatchObject({ written: true });
+    const read = readNote(s.repo.dir, resolveNotesConfig(config.proofStore), s.head);
+    expect(read?.ok).toBe(true);
+    if (!read?.ok) return;
+    // readers treat a note whose ci.event is 'local' as provisional, local evidence
+    expect(read.note.ci.event).toBe('local');
+    expect(read.note.statement.level).not.toBe('certified');
+  });
+
   // [claims: capabilities/gate-publish-anywhere#ci-run-off-actions]
   it('uses --base when given, and refuses one that is not a commit', async () => {
     const s = await scenario();
