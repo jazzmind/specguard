@@ -255,6 +255,8 @@ describe('JVM manifest bumps', () => {
     timed('pom.xml', '<a/>', '<![CDATA['.repeat(110_000));
     timed('pom.xml', '<a/>', '<?'.repeat(490_000));
     timed('pom.xml', '<a/>', '<!DOCTYPE'.repeat(110_000));
+    timed('pom.xml', '<a/>', '<' + 'a'.repeat(999_999));
+    timed('pom.xml', '<a/>', '</' + 'a'.repeat(999_998));
     expect(timed('pom.xml', '<a/>', '<!--'.repeat(240_000)).refusals.length).toBeGreaterThan(0);
   });
 
