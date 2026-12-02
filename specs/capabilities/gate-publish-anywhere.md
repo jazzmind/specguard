@@ -7,6 +7,7 @@ value: The proof gate and publish work wherever the gates actually ran (a laptop
 status: draft
 sources:
   - "src/core/runner.ts"
+  - "src/pipelines/ci-run.ts"
   - "src/server/central/branch-routes.ts"
 tests:
   - "tests/core/runner.test.ts"
@@ -19,6 +20,8 @@ docs:
 history:
   - 2026-12-01-brief-for-request-6-sg-2-run-the-gate-an
   - 2026-12-02-brief-for-request-52-the-team-server-val
+  - 2026-12-02-brief-for-request-50-a-local-specguard-c
+  - 2026-12-02-local-gate-run-without-a-base-fails-closed
 ---
 
 # A gate run outside hosted CI publishes its plan and proof
@@ -28,15 +31,18 @@ SpecGuard's gate (`specguard ci run`) and its publish step (`specguard publish -
 
 This capability makes the gate and publish work from any of those places, records honestly which kind of runner produced a run, and gives read-only callers two branch-aware routes on the team server. The server holds the `runner` and `branch` fields of a snapshot to the same rules the CLI applies when it writes them, so a direct POST with a maintainer token cannot put free text, extra keys or control characters into metadata the branch routes echo to viewers. An integrator can learn the routes, their answers and the runner inputs from `docs/team-server.md` without reading this spec. It leaves alone which origins count as certified (`src/core/proof-statement.ts`) and the auto-merge policy.
 
+A gate that runs where no base can be found must say so and stop. Today a local run whose merge base with the default branch cannot be resolved (a single-branch or shallow clone on a command node, with no origin/HEAD, main or master) and that was not given `--base` quietly skips the comparison: it builds no packet, runs every claim's tests, writes a proof note for the commit to the local notes ref, and exits 0. Nothing in that outcome says the change was never judged. The gate is fail-open exactly where the shop's command node is most likely to run it. The run must instead fail closed: log why, name `--base` as the remedy, exit non-zero, and write no note.
+
 ## Users & Journeys
 - A developer runs `specguard ci run --dry-run` and `specguard publish --push` on a laptop after `npm test`, and the team server then holds that branch's plan and proof.
 - A coding agent that made a change runs the same two commands in its own environment and publishes under the project's token.
-- A command node runs the gates on a schedule and publishes every branch it checks, naming itself with `SPECGUARD_RUNNER=command-node` and `SPECGUARD_RUNNER_HOST=<label>`.
+- A command node runs the gates on a schedule and publishes every branch it checks, naming itself with `SPECGUARD_RUNNER=command-node` and `SPECGUARD_RUNNER_HOST=<label>`. When its clone has no reachable default branch, the run tells the operator to pass `--base <ref>` and exits non-zero, so the scheduler sees a failure and no proof note claims the commit was gated.
 - Defense Command, holding a viewer token, fetches `GET /api/v1/projects/:project/security/sarif?branch=<b>` and gets the newest SARIF file for that branch, and is refused if it tries to publish.
 - An integrator opens `docs/team-server.md` and finds the two branch routes, what each answers when the branch is empty or unknown, the runner kinds it will see and how a publisher sets them.
 
 ## Requirements
-- [ ] With no GitHub Actions environment, `specguard ci run` takes the commit under test from git `HEAD` and the base from `--base <ref>`, else the merge base with the configured default branch. It writes the proof packet to the artifact directory and the proof note to the local notes ref, makes no request to GitHub, and exits with the packet's gate verdict (0 pass, 13 for a blocked enforce capability), exactly as it does under Actions for the same tree. <!-- claim: ci-run-off-actions -->
+- [ ] With no GitHub Actions environment, `specguard ci run` takes the commit under test from git `HEAD` and the base from `--base <ref>`, else the merge base with the configured default branch (the change config's `baseRef`, then origin/HEAD, origin/main, main, master). When a base resolves, it writes the proof packet to the artifact directory and the proof note to the local notes ref, makes no request to GitHub, and exits with the packet's gate verdict (0 pass, 13 for a blocked enforce capability), exactly as it does under Actions for the same tree. A local run never judges without a base: it either compares the change with a resolved base or fails as the next requirement says. <!-- claim: ci-run-off-actions -->
+- [ ] With no GitHub Actions environment and no base (no `--base`, and no default-branch candidate resolves to a merge base), `specguard ci run` fails closed: it logs the resolver's error naming the refs it tried, logs that `--base <ref>` is the remedy, sets exit code 1 (`ExitCode.InternalError`, the same code the `--base` failure path uses), runs no tests, writes no proof packet, and writes no proof note for the commit under the local notes ref. This holds with and without `--dry-run`. A `--base` that is given but does not resolve keeps today's behaviour: the same exit code and a message naming the ref. <!-- claim: ci-run-no-base-fails-closed -->
 - [ ] With no GitHub Actions environment, `specguard publish` tags the snapshot with the commit from git `HEAD` and the branch from `--branch`, else the checked-out branch. `--push` with a detached `HEAD` and no `--branch` is refused with a message naming `--branch`, and the local snapshot file is still written. <!-- claim: publish-off-actions-provenance -->
 - [ ] Every snapshot records a `runner` object: `kind` (`github-actions`, `laptop`, `cloud-agent` or `command-node`) and an optional `host` label. `kind` comes from `--runner` or `SPECGUARD_RUNNER`, else `github-actions` when `GITHUB_ACTIONS=true`, else `laptop`. `host` comes from `SPECGUARD_RUNNER_HOST` and must match one pattern, `HOST_LABEL`, exported from `src/core/runner.ts`: a letter or digit followed by up to 63 letters, digits, dots, dashes or underscores. An unknown kind or a host outside the pattern is refused by the CLI before anything is written. The field is optional on the wire, so a server or client without it keeps working, and a stored snapshot without it reads as `kind: unknown` on the branch routes. <!-- claim: runner-kind-recorded -->
 - [ ] The server's snapshot schema (`SnapshotSchema` in `src/core/snapshot.ts`) holds `runner` to the same rule as the CLI: a strict object whose `kind` is one of `GATE_RUNNER_KINDS` and whose optional `host` matches the same exported `HOST_LABEL`, with no other keys allowed. A POST with a host containing a space, a slash or any character outside the pattern, with a kind outside the list, or with any extra key inside `runner`, is answered 400 with the field named in the error. <!-- claim: server-runner-strict -->
@@ -93,8 +99,18 @@ This capability makes the gate and publish work from any of those places, record
 **Expected Results:**
 - Both POSTs answer 201; `release-1.2` reads back with the command-node runner and `feat/y` reads back with `runner: { kind: 'unknown' }`.
 
+### Scenario 6: A command node's single-branch clone has no base
+**Steps:**
+1. Clone a project with `--single-branch --branch feat` so the clone has no origin/HEAD, no `main` and no `master`, and no `change.baseRef` in its config.
+2. With no Actions variables, run `specguard ci run` without `--base`, then again with `--dry-run`.
+3. Run `specguard ci run --base <sha of the real base>`.
+
+**Expected Results:**
+- Steps 2: exit code 1 both times, a log line listing the refs the resolver tried, a log line naming `--base <ref>`, no `packet.json`, and nothing under `refs/notes/specguard` for `HEAD`.
+- Step 3: the run judges the change against the given base and exits with the packet's verdict, as before.
+
 ## Security & Data Considerations
-Only what `publish` already sends leaves the machine: specs, history, trace, proof rows, plans and contracts. The `runner` field adds a kind and an optional host label, never credentials or environment dumps, and the server now refuses anything else inside it, so a viewer never sees text a publisher typed outside the defined fields. `branch` is bounded to git's own rules, so the branch routes cannot echo control characters or oversized strings. SARIF reveals where vulnerabilities sit (file and line), which the existing findings route already shows to viewers. The routes inherit project scoping, redaction, rate limits and audit. `runner.kind` is self-declared by whoever publishes, so this capability does not use it to grant trust. Certification is unchanged until a person decides how a command node proves its identity. Snapshots stored before this change are read as stored; the backends do not re-parse them, so nothing already published becomes unreadable.
+Only what `publish` already sends leaves the machine: specs, history, trace, proof rows, plans and contracts. The `runner` field adds a kind and an optional host label, never credentials or environment dumps, and the server now refuses anything else inside it, so a viewer never sees text a publisher typed outside the defined fields. `branch` is bounded to git's own rules, so the branch routes cannot echo control characters or oversized strings. SARIF reveals where vulnerabilities sit (file and line), which the existing findings route already shows to viewers. The routes inherit project scoping, redaction, rate limits and audit. `runner.kind` is self-declared by whoever publishes, so this capability does not use it to grant trust. Certification is unchanged until a person decides how a command node proves its identity. Snapshots stored before this change are read as stored; the backends do not re-parse them, so nothing already published becomes unreadable. Failing closed on a missing base removes a way for an unjudged commit to acquire a local proof note; the failure log carries ref names only.
 
 ## Interfaces
 - CLI: `specguard ci run [--base <ref>]`, `specguard publish [--push] [--branch <name>] [--runner <kind>]`; env `SPECGUARD_RUNNER` (a kind) and `SPECGUARD_RUNNER_HOST` (a label matching `HOST_LABEL`).
@@ -104,6 +120,10 @@ Only what `publish` already sends leaves the machine: specs, history, trace, pro
 - Module: `HOST_LABEL` and `GATE_RUNNER_KINDS` exported from `src/core/runner.ts` and reused by `src/core/snapshot.ts`.
 
 ## Out of Scope
+- Fetching the default branch from the remote, or deepening a shallow clone, so that a base appears on its own. The operator passes `--base`; auto-fetch may come later.
+- A `specguard ci doctor` line that warns before the run that no base resolves. Useful, but not part of this fix.
+- A new exit code distinct from `ExitCode.InternalError` for "could not judge". The existing code already means "the run could not do its job".
+- Changing the integration-surfaces claim `ci-run-degrades`, which still holds: a missing base is the one error that fails the run.
 - Whether a run on a command node (or any non-Actions runner) counts as certified. A person decides this, and Defense Command plan 13 I3 waits on that decision.
 - Proving a runner's identity (signed attestations, per-node keys). It comes after the certification decision.
 - The auto-merge policy (SG-3 and SG-4).
