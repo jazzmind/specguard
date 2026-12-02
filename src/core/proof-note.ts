@@ -307,7 +307,7 @@ const headerOrigin = (note: ProofNote): 'local' | 'ci' => (note.ci.event === 'lo
  * Ledger rows -> note rows + files table. Only rows fresh at `commit` are passed in (the caller filters).
  * `origin` is the kind of run writing the note; it is stamped on every row.
  */
-export function compactLedger(ledger: ProofLedger, opts: { commit: string; deps?: string; origin?: 'local' | 'ci' }):Pick<ProofNote, 'files' | 'rows' | 'deps'> {
+export function compactLedger(ledger: ProofLedger, opts: { commit: string; deps?: string; origin?: 'local' | 'ci' }): Pick<ProofNote, 'files' | 'rows' | 'deps'> {
   const files: Record<string, string> = {};
   const rows: NoteRow[] = [];
   for (const key of Object.keys(ledger.proofs).sort(cmp)) {
