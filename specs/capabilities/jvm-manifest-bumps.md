@@ -13,6 +13,8 @@ tests:
 docs: []
 history:
   - 2026-12-01-brief-for-request-7-sg-3-the-auto-merge
+  - 2026-12-02-brief-for-request-45-follow-ups-from-sg-3
+  - 2026-12-02-brief-for-request-45-harden-the-jvm-mani
 ---
 
 # JVM Manifest Version Bumps
@@ -22,11 +24,15 @@ history:
 
 This capability is a pure parser. Given the before and after text of one JVM manifest, it reports every dependency whose version changed and classifies each change as patch, minor or major. When it cannot be sure, it refuses and gives a reason. The gate (owned by `security-and-remediation`, claim `auto-merge-policy`) counts these four files as manifests only when it has their text, and it combines the parser's result with the candidate's bump. When the two disagree, the worse one wins, and a refusal counts as an unknown bump, which is never auto-merged.
 
+The parser is the one place where text from a pull request meets a regular expression, so it must stay linear on hostile input, must never copy an unbounded piece of that text into a refusal (the gate posts every refusal to the pull request), and must never mistake a comment for a live declaration. The review of request #7 found one gap of each kind; this version closes them.
+
 ## Users & Journeys
 - A maintainer of a Maven service runs `specguard remediate --pr --auto-merge`. A Log4j patch bump held in `<log4j.version>` is classified as a patch, and the pull request is armed for auto-merge when every other condition holds.
 - A maintainer of a Gradle Kotlin project sees a minor bump in `build.gradle.kts` and its matching `gradle.lockfile` line both classified as minor at 1.x, so the change is eligible.
 - A fix that pins a transitive dependency by adding a new `dependencyManagement` entry is reported as a new dependency, not a bump. The gate lists the reason and a person merges it.
 - A `pom.xml` that imports a Spring Boot BOM, or a Gradle file that uses `1.+` or `[1.0,2.0)`, is refused with a reason that names the construct. A person decides whether the parser should be widened.
+- A contributor opens a pull request whose only Gradle change is on a commented-out line (`// implementation "g:a:1.0.0"` becomes `// implementation "g:a:1.0.1"`). The parser sees no live version change, refuses, and the gate leaves the pull request with a person.
+- Someone pushes a `build.gradle` made of a hundred thousand `"a:b:${` fragments with no closing brace, or a `gradle.lockfile` with one unreadable line of half a megabyte. The gate step still returns in well under a second, and the refusal it posts quotes only the first hundred-odd characters of the offending text.
 
 ## Requirements
 - [ ] `classifyJvmManifest(file, before, after)` accepts a file whose base name is `pom.xml`, `build.gradle`, `build.gradle.kts` or `gradle.lockfile` (any directory, either slash style) and returns `{ changes, refusals }`, where each change is `{ package: "group:artifact", from, to, bump }` and each refusal is `{ package?, reason }`. Any other file name returns one refusal naming the file. The function never throws, never reads the disk and never runs a command <!-- claim: jvm-entry-contract -->
@@ -42,9 +48,16 @@ This capability is a pure parser. Given the before and after text of one JVM man
 - [ ] `worstJvmBump(results)` folds the results for several files into one bump. Any refusal makes it `unknown`, otherwise the largest of the changes wins (major over minor over patch). No changes and no refusals also gives `unknown`. It returns every refusal reason so the gate can list them <!-- claim: worst-bump-fold -->
 - [ ] The auto-merge gate counts `pom.xml`, `build.gradle`, `build.gradle.kts` and `gradle.lockfile` as manifests. When the gate is given each changed JVM manifest's before and after text, it uses the worse of the candidate's bump and `worstJvmBump`, and it lists each refusal as a failed rule. A changed JVM manifest without its text is refused with a reason. The gate's other inputs and rules behave exactly as before, which the existing auto-merge tests prove unchanged <!-- claim: gate-reads-jvm-manifests -->
 - [ ] An auto-merge decision built from the fixture diffs is eligible for the patch and property-held patch fixtures (all other conditions clean), eligible for the 1.x minor fixture, and not eligible for the major, new-dependency, range and BOM fixtures, each with a failed rule naming why <!-- claim: gate-fixture-decisions -->
+- [ ] A `${name}` variable reference in a Gradle string-notation version never spans a line: the version pattern and the variable resolver both stop at the end of the line, so an unterminated `${` is an unreadable version on that line alone, never a scan to the end of the file. A `build.gradle` of `"a:b:${\n` repeated to just under the 1 MB bound (for example 120,000 times), and the same text with `/*` or `//` repeated to the bound, each return a refusal in under one second alongside the existing hostile-input timings <!-- claim: gradle-brace-line-bounded -->
+- [ ] A refusal that quotes manifest text (an unreadable `gradle.lockfile` line, a Gradle version or range the parser cannot read, a platform or BOM import, an undefined property or variable name) quotes at most 120 characters of it, followed by `…` and the number of characters left out; the rest of the reason is unchanged. A lockfile whose only change is one unreadable line of 100,000 characters gives one refusal whose reason starts with the first 120 characters of that line and is shorter than 300 characters, and the same bound holds for a 3,900-character unreadable Gradle version and a 3,900-character `platform(...)` argument <!-- claim: refusal-quote-capped -->
+- [ ] In `build.gradle` and `build.gradle.kts` text inside a `//` line comment or a `/* … */` block comment is never read as a dependency, variable assignment, platform import or constraint. A `//` or `/*` inside a quoted string (such as a repository URL) is not a comment. Blanking keeps every newline so line numbers do not move. A diff whose only change is on a comment line, in either file kind and for both comment styles, returns no change and a refusal that no version change was recognised, so `worstJvmBump` is `unknown`; a live patch bump on an unchanged file that also carries a commented-out copy of the same coordinate is still `patch`; a commented-out `ext.v = '1.0.0'` does not define `v` <!-- claim: gradle-comments-ignored -->
+- [ ] Edit accounting still runs on the raw text, not the comment-blanked text, so a comment-line change that arrives together with a live bump is refused as an edit besides version changes, and the gate leaves it with a person. This is deliberate: hiding lines from accounting on the strength of comment detection would let a `/*` planted in a string hide a later edit <!-- claim: comment-edits-still-accounted -->
 
 ## Out of Scope
 - Supplying before and after manifest text from `src/pipelines/remediate/**` to the gate. Until a follow-up wires it in, a JVM fix is refused with "manifest text not supplied", which is no change from today, where these files are refused as non-manifests.
+- Teaching `editGradle` in `src/core/ecosystems/native.ts` to leave commented-out coordinates alone. Today it rewrites every matching coordinate, so once wiring lands a fix to a file with a commented duplicate will be refused by `comment-edits-still-accounted` and go to a person. Whether to change the editor is for the wiring follow-up.
+- Comment handling in `pom.xml` beyond what the XML reader already skips, Groovy triple-quoted or slashy strings, `$/ /$` strings, and shebang lines.
+- A per-line length cap for `gradle.lockfile`, a cap on the total size of the gate's failed-rule list, or any change to how `remediate` writes the report and pull request body.
 - Versions held in `gradle.properties`, `gradle/libs.versions.toml` version catalogs, `buildSrc`, convention plugins, settings files or a parent POM. All of these are refused.
 - Expanding a BOM or platform to compare the versions it manages, and solving version ranges.
 - Gradle map notation, `dependencies { constraints { } }`, and Kotlin `extra[...]` lookups beyond a plain same-file assignment.
