@@ -64,6 +64,18 @@ function compareVersions(from: string, to: string): Compared {
 // ---------------------------------------------------------------------------------------------------------------
 // Collecting a result
 
+/** True when replacing one occurrence of `from` in the old line with `to` gives the new line. */
+function explains(oldLine: string, newLine: string, from: string, to: string): boolean {
+  for (let at = oldLine.indexOf(from); at !== -1; at = oldLine.indexOf(from, at + 1)) {
+    if (oldLine.slice(0, at) + to + oldLine.slice(at + from.length) === newLine) return true;
+  }
+  return false;
+}
+
+/** Input bounds: the regexes and the XML reader are only run on text this small. */
+const MAX_TEXT = 1_000_000;
+const MAX_GRADLE_LINE = 4_000;
+
 class Collector {
   readonly changes: JvmChange[] = [];
   readonly refusals: JvmRefusal[] = [];
@@ -101,6 +113,18 @@ class Collector {
       else this.versions(a.pkg, resolve(b), resolve(a));
     }
     for (const [key, b] of before) if (!after.has(key)) this.oneSided('removed', b);
+  }
+
+  /** Every changed line must be one of the recognised version changes; any other edit is refused. */
+  accountForEdits(file: string, before: string, after: string): void {
+    const [x, y] = [before.split('\n'), after.split('\n')];
+    if (x.length !== y.length) return this.refuse(`${file} gained or lost lines besides version changes, so the edit is not taken as safe`);
+    for (let i = 0; i < x.length; i += 1) {
+      if (x[i] === y[i]) continue;
+      if (!this.changes.some((ch) => explains(x[i]!, y[i]!, ch.from, ch.to))) {
+        return this.refuse(`line ${i + 1} of ${file} changed in a way that is not a recognised version bump, so the edit is not taken as safe`);
+      }
+    }
   }
 
   finish(file: string, before: string, after: string): JvmResult {
@@ -251,7 +275,7 @@ function classifyPom(before: string, after: string, c: Collector, file: string):
 // ---------------------------------------------------------------------------------------------------------------
 // build.gradle and build.gradle.kts
 
-const DEP = /(['"])([\w.-]+):([\w.-]+):((?:[^'":@\s$]|\$\{[^}]*\}|\$\w+)+)((?:[:@][^'"\s]*)?)\1/g;
+const DEP = /(['"])([\w.-]+):([\w.-]+):((?:[^'":@\s$]|\$\{[^}]*\}|\$(?!\{))+)((?:[:@][^'"\s]*)?)\1/g;
 const PLATFORM = /\b(enforcedPlatform|platform)\s*\(\s*(['"])([^'"]*)\2\s*\)/g;
 const CONSTRAINT = /\b(strictly|require|prefer)\s*\(?\s*(['"])([^'"]*)\2|\brejectAll\s*\(/g;
 const ASSIGN = /\b(\w+)\s*=\s*(['"])([^'"\n]*)\2|\bextra\s*\[\s*(['"])(\w+)\4\s*\]\s*=\s*(['"])([^'"\n]*)\6/g;
@@ -375,9 +399,20 @@ export function classifyJvmManifest(file: string, before: string, after: string)
       return { changes: c.changes, refusals: c.refusals };
     }
     if (before === after) return { changes: [], refusals: [] };
+    if (before.length > MAX_TEXT || after.length > MAX_TEXT) {
+      c.refuse(`${file} is larger than ${MAX_TEXT} characters, so the parser does not read it`);
+      return { changes: c.changes, refusals: c.refusals };
+    }
     if (name === 'pom.xml') classifyPom(before, after, c, file);
     else if (name === 'gradle.lockfile') classifyLock(before, after, c);
-    else classifyGradle(before, after, c);
+    else {
+      if ([...before.split('\n'), ...after.split('\n')].some((l) => l.length > MAX_GRADLE_LINE)) {
+        c.refuse(`${file} has a line longer than ${MAX_GRADLE_LINE} characters, so the parser does not read it`);
+        return { changes: c.changes, refusals: c.refusals };
+      }
+      classifyGradle(before, after, c);
+    }
+    if (name !== 'gradle.lockfile' && c.changes.length > 0 && c.refusals.length === 0) c.accountForEdits(file, before, after);
     return c.finish(file, before, after);
   } catch (err) {
     c.refuse(`no dependency version change was recognised in ${file}: ${err instanceof Error ? err.message : String(err)}`);
