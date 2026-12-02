@@ -1,0 +1,6 @@
+plugins { kotlin("jvm") version "1.9.0" }
+val jacksonVersion = "2.15.3"
+dependencies {
+    implementation("com.google.guava:guava:31.1.0")
+    testImplementation("com.fasterxml.jackson.core:jackson-databind:$jacksonVersion")
+}

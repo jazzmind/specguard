@@ -1,0 +1,5 @@
+ext { guavaVersion = '31.1.1' }
+dependencies {
+    implementation "com.google.guava:guava:$guavaVersion"
+    api 'org.slf4j:slf4j-api:2.0.7'
+}
