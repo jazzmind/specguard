@@ -85,6 +85,8 @@ export function autoMergeDecision(i: AutoMergeInput): AutoMergeDecision {
   const jvm = jvmResults.length > 0 ? worstJvmBump(jvmResults) : undefined;
   for (const r of jvm?.reasons ?? []) no(r);
   const { package: pkg, toVersion } = i.candidate;
+  // The manifest diff must bump the package the candidate is for, not some other one.
+  if (jvm && !jvmResults.some((r) => r.changes.some((ch) => ch.package === pkg))) no(`the manifest diff does not bump ${pkg}, the candidate's package`);
   // The worse of the candidate's bump and what the manifests show.
   const bump = jvm && BUMP_RANK[jvm.bump] > BUMP_RANK[i.candidate.bump] ? jvm.bump : i.candidate.bump;
   if (bump === 'major' || bump === 'unknown') no(`a ${bump} version bump is not auto-merged`);

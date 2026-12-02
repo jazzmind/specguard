@@ -72,14 +72,52 @@ function explains(oldLine: string, newLine: string, from: string, to: string): b
   return false;
 }
 
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Which line of the manifest a parsed version change was read from. */
+type Anchor =
+  | { kind: 'pom-literal' }
+  | { kind: 'pom-property'; names: string[] }
+  | { kind: 'gradle-coord' }
+  | { kind: 'gradle-var'; names: string[] }
+  | { kind: 'lock' };
+
+/** The one changed line a change accounts for, as a test over the old and new line. */
+function lineTest(pkg: string, from: string, to: string, a: Anchor): (o: string, n: string) => boolean {
+  switch (a.kind) {
+    case 'pom-literal':
+      // The line holds this dependency's <version> element; a line that also names an artifactId must name its own.
+      return (o, n) => {
+        const artifact = pkg.slice(pkg.indexOf(':') + 1);
+        const others = [...o.matchAll(/<artifactId>\s*([^<]*?)\s*<\/artifactId>/g)].some((m) => m[1] !== artifact);
+        return !others && new RegExp(`<version>\\s*${escapeRe(from)}\\s*</version>`).test(o) && explains(o, n, from, to);
+      };
+    case 'pom-property':
+      return (o, n) => a.names.some((name) => new RegExp(`<${escapeRe(name)}>\\s*${escapeRe(from)}\\s*</${escapeRe(name)}>`).test(o)) && explains(o, n, from, to);
+    case 'gradle-coord':
+      return (o, n) => explains(o, n, `${pkg}:${from}`, `${pkg}:${to}`);
+    case 'gradle-var':
+      return (o, n) => a.names.some((name) => new RegExp(`\\b${escapeRe(name)}\\b['"\\]\\s]*=\\s*['"]`).test(o)) && explains(o, n, from, to);
+    case 'lock':
+      return (o, n) => {
+        const [x, y] = [o.trim(), n.trim()];
+        return x.startsWith(`${pkg}:${from}=`) && y === `${pkg}:${to}=${x.slice(pkg.length + from.length + 2)}`;
+      };
+  }
+}
+
 /** Input bounds: the regexes and the XML reader are only run on text this small. */
 const MAX_TEXT = 1_000_000;
 const MAX_GRADLE_LINE = 4_000;
+/** A `${property}` version may expand to at most this many characters; real versions are a few. */
+const MAX_EXPANDED = 1_000;
 
 class Collector {
   readonly changes: JvmChange[] = [];
   readonly refusals: JvmRefusal[] = [];
   private seen = new Set<string>();
+  /** One expected changed line per recognised change; a property or variable shared by several dependencies counts once. */
+  private edits = new Map<string, (o: string, n: string) => boolean>();
 
   refuse(reason: string, pkg?: string): void {
     const key = `${pkg ?? ''}|${reason}`;
@@ -95,36 +133,50 @@ class Collector {
   }
 
   /** Classify one dependency whose resolved version went from `from` to `to`. */
-  versions(pkg: string, from: string | undefined, to: string | undefined): void {
+  versions(pkg: string, from: string | undefined, to: string | undefined, anchor?: Anchor): void {
     if (from === undefined && to === undefined) return;
     if (from === undefined || to === undefined) return this.refuse(`its version was ${from === undefined ? 'added' : 'removed'}`, pkg);
     for (const v of [from, to]) if (isRange(v)) return this.refuse(`it uses the version range or dynamic version ${v}`, pkg);
     if (from === to) return;
     const c = compareVersions(from, to);
     if ('refusal' in c) this.refuse(c.refusal, pkg);
-    else this.changes.push({ package: pkg, from, to, bump: c.bump });
+    else {
+      this.changes.push({ package: pkg, from, to, bump: c.bump });
+      if (anchor) {
+        const shared = anchor.kind === 'pom-property' || anchor.kind === 'gradle-var';
+        const key = shared ? `${anchor.kind}|${anchor.names.join(',')}|${from}|${to}` : `${anchor.kind}|${this.edits.size}`;
+        this.edits.set(key, lineTest(pkg, from, to, anchor));
+      }
+    }
   }
 
   /** Match entries by key across both sides: a one-sided entry is an added or removed dependency, never a bump. */
-  diff(before: Map<string, Entry>, after: Map<string, Entry>, resolve: (e: Entry) => string | undefined): void {
+  diff(before: Map<string, Entry>, after: Map<string, Entry>, resolve: (e: Entry) => string | undefined, anchor?: Anchor): void {
     for (const [key, a] of after) {
       const b = before.get(key);
       if (!b) this.oneSided('added', a);
-      else this.versions(a.pkg, resolve(b), resolve(a));
+      else this.versions(a.pkg, resolve(b), resolve(a), anchor);
     }
     for (const [key, b] of before) if (!after.has(key)) this.oneSided('removed', b);
   }
 
-  /** Every changed line must be one of the recognised version changes; any other edit is refused. */
+  /**
+   * Every changed line must be the line of a recognised change (the dependency's own version line, the property or
+   * variable it reads, or its lockfile line), and every recognised change must have found its line. Anything else,
+   * such as a repository URL that happens to hold the version text, is refused.
+   */
   accountForEdits(file: string, before: string, after: string): void {
     const [x, y] = [before.split('\n'), after.split('\n')];
     if (x.length !== y.length) return this.refuse(`${file} gained or lost lines besides version changes, so the edit is not taken as safe`);
+    const open = new Set(this.edits.keys());
     for (let i = 0; i < x.length; i += 1) {
       if (x[i] === y[i]) continue;
-      if (!this.changes.some((ch) => explains(x[i]!, y[i]!, ch.from, ch.to))) {
-        return this.refuse(`line ${i + 1} of ${file} changed in a way that is not a recognised version bump, so the edit is not taken as safe`);
-      }
+      if (file.endsWith('gradle.lockfile') && [x[i]!, y[i]!].every((l) => /^\s*(#|empty=)/.test(l))) continue; // the spec ignores these lines
+      const key =[...open].find((k) => this.edits.get(k)!(x[i]!, y[i]!));
+      if (key === undefined) return this.refuse(`line ${i + 1} of ${file} changed in a way that is not a recognised version bump, so the edit is not taken as safe`);
+      open.delete(key);
     }
+    if (open.size > 0) this.refuse(`a version change in ${file} was not found on a line of its own, so the edit is not taken as safe`);
   }
 
   finish(file: string, before: string, after: string): JvmResult {
@@ -250,17 +302,28 @@ function readPom(src: string): Pom | undefined {
 }
 
 /** Replace each `${name}` using `lookup`; names with no value are reported through `missing`. */
-function substitute(value: string, lookup: (name: string) => string | undefined, missing: (name: string) => void): string {
+function substitute(value: string, lookup: (name: string) => string | undefined, missing: (name: string) => void, touched: string[]): string {
+  const tooBig = (): Error => new Error(`a version property expands past ${MAX_EXPANDED} characters, so the manifest is unreadable`);
+  if (value.length > MAX_EXPANDED) throw tooBig();
   let out = value;
-  for (let depth = 0; depth < 4 && /\$\{/.test(out); depth += 1) {
-    out = out.replace(/\$\{([^}]+)\}/g, (whole, name: string) => {
-      const v = lookup(name);
+  for (let depth = 0; depth < 4 && out.includes('${'); depth += 1) {
+    let next = '';
+    let at = 0;
+    for (const m of out.matchAll(/\$\{([^}]+)\}/g)) {
+      next += out.slice(at, m.index);
+      at = m.index + m[0].length;
+      const v = lookup(m[1]!);
       if (v === undefined) {
-        missing(name);
-        return whole;
+        missing(m[1]!);
+        next += m[0];
+      } else {
+        touched.push(m[1]!);
+        if (next.length + v.length > MAX_EXPANDED) throw tooBig();
+        next += v;
       }
-      return v;
-    });
+      if (next.length > MAX_EXPANDED) throw tooBig();
+    }
+    out = next + out.slice(at);
   }
   return out;
 }
@@ -271,13 +334,13 @@ function classifyPom(before: string, after: string, c: Collector, file: string):
   if (!a || !b) return c.refuse(`no dependency version change was recognised in ${file}: the ${!a ? 'old' : 'new'} text is not well-formed XML`);
 
   /** The version with its properties filled in: undefined when none is written, null when a property is not defined here. */
-  const resolve = (pom: Pom, e: Entry): string | null | undefined => {
+  const resolve = (pom: Pom, e: Entry, touched: string[] = []): string | null | undefined => {
     if (e.version === undefined) return undefined;
     let bad = false;
     const v = substitute(e.version, (name) => pom.props.get(name), (name) => {
       bad = true;
       c.refuse(`the version property \${${name}} is not defined in ${file} (it may come from a parent POM or the command line)`, e.pkg);
-    });
+    }, touched);
     return bad ? null : v;
   };
 
@@ -290,8 +353,9 @@ function classifyPom(before: string, after: string, c: Collector, file: string):
       c.oneSided('added', ea);
       continue;
     }
-    const [from, to] = [resolve(a, eb), resolve(b, ea)];
-    if (from !== null && to !== null) c.versions(ea.pkg, from, to);
+    const touched: string[] = [];
+    const [from, to] = [resolve(a, eb, touched), resolve(b, ea, touched)];
+    if (from !== null && to !== null) c.versions(ea.pkg, from, to, touched.length === 0 ? { kind: 'pom-literal' } : { kind: 'pom-property', names: [...new Set(touched)].sort() });
   }
   for (const [key, eb] of a.deps) if (!b.deps.has(key)) c.oneSided('removed', eb);
 
@@ -330,11 +394,15 @@ function readGradle(src: string): Gradle {
     if (name === undefined || value === undefined) continue;
     (g.vars.get(name) ?? g.vars.set(name, new Set()).get(name)!).add(value);
   }
-  let rest = src;
+  // Blank every platform() call in one pass over the match offsets, so many calls stay linear.
+  let rest = '';
+  let at = 0;
   for (const m of src.matchAll(PLATFORM)) {
     g.platforms.set(`${m[1]}(${m[3]})`, `${m[1]}(${m[3]})`);
-    rest = rest.replace(m[0], ' '.repeat(m[0].length));
+    rest += src.slice(at, m.index) + ' '.repeat(m[0].length);
+    at = m.index + m[0].length;
   }
+  rest += src.slice(at);
   for (const m of src.matchAll(CONSTRAINT)) g.constraints.push(m[1] ? `${m[1]}("${m[3]}")` : 'rejectAll');
   for (const m of rest.matchAll(COORD)) if (!DEP_WHOLE.test(m[0])) g.unreadable.push(m[4]!);
   const count = new Map<string, number>();
@@ -351,10 +419,11 @@ function classifyGradle(before: string, after: string, c: Collector): void {
   const a = readGradle(before);
   const b = readGradle(after);
 
-  const resolver = (g: Gradle, pkg: string) => (value: string): string | undefined => {
+  const resolver = (g: Gradle, pkg: string, touched: string[] = []) => (value: string): string | undefined => {
     let bad = false;
     const out = value.replace(/\$\{([^}]+)\}|\$(\w+)/g, (whole, braced: string | undefined, bare: string | undefined) => {
       const name = (braced ?? bare)!;
+      touched.push(name);
       const values = g.vars.get(name);
       if (!values) {
         c.refuse(`the version variable ${name} is not defined in this file (it may live in gradle.properties or a version catalog)`, pkg || undefined);
@@ -388,16 +457,23 @@ function classifyGradle(before: string, after: string, c: Collector): void {
     c.refuse(`${key.split('(')[0]} import ${key.slice(key.indexOf('(') + 1, -1)} changed; the parser does not guess what versions a platform changes`);
   }
 
-  const side = (g: Gradle): Map<string, Entry & { resolved?: string }> => {
-    const out = new Map<string, Entry & { resolved?: string }>();
-    for (const [key, e] of g.deps) out.set(key, { ...e, resolved: resolver(g, e.pkg)(e.version ?? '') });
+  type Side = Entry & { resolved?: string; touched: string[] };
+  const side = (g: Gradle): Map<string, Side> => {
+    const out = new Map<string, Side>();
+    for (const [key, e] of g.deps) {
+      const touched: string[] = [];
+      out.set(key, { ...e, resolved: resolver(g, e.pkg, touched)(e.version ?? ''), touched });
+    }
     return out;
   };
   const [sa, sb] = [side(a), side(b)];
   for (const [key, ea] of sb) {
     const eb = sa.get(key);
     if (!eb) c.oneSided('added', ea);
-    else if (eb.resolved !== undefined && ea.resolved !== undefined) c.versions(ea.pkg, eb.resolved, ea.resolved);
+    else if (eb.resolved !== undefined && ea.resolved !== undefined) {
+      const names = [...new Set([...eb.touched, ...ea.touched])].sort();
+      c.versions(ea.pkg, eb.resolved, ea.resolved, names.length === 0 ? { kind: 'gradle-coord' } : { kind: 'gradle-var', names });
+    }
   }
   for (const [key, eb] of sa) if (!sb.has(key)) c.oneSided('removed', eb);
 }
@@ -423,7 +499,7 @@ function readLock(src: string): { deps: Map<string, Entry>; other: Set<string> }
 function classifyLock(before: string, after: string, c: Collector): void {
   const a = readLock(before);
   const b = readLock(after);
-  c.diff(a.deps, b.deps, (e) => e.version);
+  c.diff(a.deps, b.deps, (e) => e.version, { kind: 'lock' });
   for (const line of [...a.other, ...b.other]) if (a.other.has(line) !== b.other.has(line)) c.refuse(`a lockfile line the parser cannot read changed: ${line}`);
 }
 
@@ -452,7 +528,7 @@ export function classifyJvmManifest(file: string, before: string, after: string)
       }
       classifyGradle(before, after, c);
     }
-    if (name !== 'gradle.lockfile' && c.changes.length > 0 && c.refusals.length === 0) c.accountForEdits(file, before, after);
+    if (c.changes.length > 0 && c.refusals.length === 0) c.accountForEdits(file, before, after);
     return c.finish(file, before, after);
   } catch (err) {
     c.refuse(`no dependency version change was recognised in ${file}: ${err instanceof Error ? err.message : String(err)}`);
