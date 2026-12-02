@@ -16,7 +16,7 @@ import type { PlanStore } from '../../core/state/plan-store.js';
 import type { TraceModel } from '../../core/trace.js';
 import type { LlmConfig, SpecGuardConfig } from '../../core/types.js';
 import { UNRESOLVED, type RemediationPlan } from '../../core/remediation-schema.js';
-import { PROJECT_NAME, type Backend, type SnapshotRecord } from './backend.js';
+import { PROJECT_NAME, type Backend, type PutMeta, type SnapshotRecord } from './backend.js';
 import { localProject } from '../project.js';
 import type { ProjectInfo, ProjectRegistry, ProjectSource, PublishResult } from '../project.js';
 
@@ -32,7 +32,7 @@ export interface CentralRegistryOptions {
 
 export interface CentralRegistry extends ProjectRegistry {
   /** Accept a snapshot: store it, merge its plan into the project's plans, and make it the one shown. */
-  publish(snapshot: Snapshot): Promise<PublishResult>;
+  publish(snapshot: Snapshot, meta?: PutMeta): Promise<PublishResult>;
 }
 
 /** Write the snapshot's files out and describe them as a config the document code can read. */

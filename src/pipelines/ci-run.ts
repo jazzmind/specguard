@@ -454,7 +454,8 @@ function summaryOf(statement: SystemStatement, enforce: Map<string, EnforceLevel
 function ciOf(ctx: CiContext): ProofNote['ci'] {
   return {
     provider: ctx.provider,
-    event: ctx.event,
+    // A run outside GitHub Actions is no CI: its note says 'local', which readers take as provisional, local evidence.
+    event: ctx.provider === 'github' ? ctx.event : 'local',
     ...(ctx.repo ? { repo: ctx.repo } : {}),
     ...(ctx.ref ? { ref: ctx.ref } : {}),
     ...(ctx.actor ? { actor: ctx.actor } : {}),
@@ -659,10 +660,11 @@ export async function runCi(config: SpecGuardConfig, ctx: CiContext, opts: CiRun
     eff = await loadEff(eff.note === undefined);
     if (eff.note && notes.verify === 'check-run' && eff.note.verified !== 'verified') eff = await loadEff(true);
   }
-  // Rows this process just earned are CI evidence by definition; whatever a laptop wrote earlier stays local.
+  // Rows this process just earned inside CI are CI evidence by definition; whatever a laptop wrote, or a local run earns, stays local.
+  const earned = local ? 'local' : 'ci';
   for (const record of Object.values(eff.ledger.proofs)) {
-    for (const row of Object.values(layersOf(record))) if (row.runId === runId) row.origin = 'ci';
-    if (record.runId === runId) record.origin = 'ci';
+    for (const row of Object.values(layersOf(record))) if (row.runId === runId) row.origin = earned;
+    if (record.runId === runId) record.origin = earned;
   }
 
   // ---- 6. red by construction ----------------------------------------------
@@ -869,7 +871,7 @@ export async function runCi(config: SpecGuardConfig, ctx: CiContext, opts: CiRun
 
   // ---- 10. the note -----------------------------------------------------------
   if (info && writeNote) {
-    const compact = compactLedger(freshLedger(eff), { commit: info.commit, deps: dependencyFingerprint(root) });
+    const compact = compactLedger(freshLedger(eff, { includeLocal: local }), { commit: info.commit, deps: dependencyFingerprint(root) });
     const carried = eff.noteApprovals.filter((a) => {
       const now2 = hashAt(info.commit, a.claim);
       return now2 !== undefined && now2.slice(0, 16) === a.hash;

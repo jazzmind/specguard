@@ -145,7 +145,7 @@ export async function buildSnapshot(config: SpecGuardConfig, opts: PublishOpts =
     engineVersion: cliVersion(),
     hashVersion: HASH_VERSION,
     origin: provenance.origin,
-    runner: runner.runner,
+    runner: { ...runner.runner },
     specsRoot: posix(root, specsDir) || 'specs',
     files,
     trace: model as unknown as Snapshot['trace'],

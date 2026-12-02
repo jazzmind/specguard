@@ -51,7 +51,7 @@ describe('publish outside GitHub Actions [publish-anywhere]', () => {
   it('refuses --push from a detached HEAD without --branch, naming --branch, and still writes the local snapshot', async () => {
     const repo = await laptopRepo();
     git(repo, 'checkout', '-q', '--detach');
-    started = await startOn(backendMakers[0]![1]());
+    started = await startOn(await backendMakers[0]![1]());
     const token = await started.mint({ name: 'laptop', role: 'maintainer', project: 'demo' });
     const r = await runPublish(await loadConfig(repo.dir), { project: 'demo', push: true, server: started.base, token, env: NO_CI });
     expect(r.exitCode).not.toBe(0);
@@ -115,7 +115,7 @@ describe.each(backendMakers)('publish then read back: %s [publish-anywhere-readb
   // [claims: capabilities/gate-publish-anywhere#publish-then-read-back]
   it('serves what a laptop pushed with the project token, without CI variables, to a viewer token', async () => {
     const repo = await laptopRepo();
-    started = await startOn(make());
+    started = await startOn(await make());
     const maint = await started.mint({ name: 'laptop', role: 'maintainer', project: 'demo' });
     const viewer = await started.mint({ name: 'defense-command', role: 'viewer', project: 'demo' });
 
@@ -137,7 +137,7 @@ describe.each(backendMakers)('publish then read back: %s [publish-anywhere-readb
   it('fails `publish --push` with a viewer token, prints the refusal, writes the local file and stores nothing', async () => {
     const repo = await laptopRepo();
     rmSync(snapshotFile(repo), { force: true });
-    started = await startOn(make());
+    started = await startOn(await make());
     const viewer = await started.mint({ name: 'defense-command', role: 'viewer', project: 'demo' });
     const r = await runPublish(await loadConfig(repo.dir), { project: 'demo', push: true, server: started.base, token: viewer, env: NO_CI });
     expect(r.exitCode).not.toBe(0);

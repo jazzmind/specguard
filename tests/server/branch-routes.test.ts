@@ -21,6 +21,8 @@ async function snap(over: Partial<Snapshot> & { plan?: RemediationPlan | null } 
   template ??= await buildSnapshot(await loadConfig(makeV2Repo().dir), { project: 'demo' });
   const { plan, ...rest } = over;
   const base = JSON.parse(JSON.stringify(template)) as Snapshot;
+  // The template carries the runner this machine recorded; a test names the runner it wants, or has none (an older client).
+  delete base.runner;
   return { ...base, ...rest, plans: plan === null ? [] : plan ? [plan] : base.plans } as Snapshot;
 }
 
@@ -46,7 +48,7 @@ async function tokens(s: BranchServer): Promise<Tokens> {
 
 describe.each(backendMakers)('branch routes: %s [branch-routes]', (_name, make) => {
   const start = async (extra: Parameters<typeof startOn>[1] = {}): Promise<{ s: BranchServer; t: Tokens }> => {
-    started = await startOn(make(), extra);
+    started = await startOn(await make(), extra);
     return { s: started, t: await tokens(started) };
   };
 

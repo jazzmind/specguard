@@ -12,7 +12,7 @@ import { startCentralServer, type RunningCentralServer } from '../../src/server/
 
 export const BOOTSTRAP = 'bootstrap-secret-for-tests';
 
-export const backendMakers: Array<[string, () => Backend]> = [
+export const backendMakers: Array<[string, () => Backend | Promise<Backend>]> = [
   ['file', () => fileBackend(mkdtempSync(path.join(os.tmpdir(), 'sg-branch-')))],
   [
     'postgres (pg-mem)',
