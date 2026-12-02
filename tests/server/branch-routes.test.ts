@@ -141,6 +141,42 @@ describe.each(backendMakers)('branch routes: %s [branch-routes]', (_name, make) 
     expect(entry?.detail).toMatch(/maintainer/);
   });
 
+  // [claims: capabilities/gate-publish-anywhere#default-branch-plan-store]
+  // [claims: capabilities/gate-publish-anywhere#branch-plan-route]
+  // [claims: capabilities/gate-publish-anywhere#branch-sarif-route]
+  it('keeps the unbranched reads on the default branch after a feature branch publishes last', async () => {
+    const { s, t } = await start();
+    const planA = openPlan('plan-a', 1, 'src/a.ts');
+    const planB = openPlan('plan-b', 2, 'src/b.ts');
+    await post(s, t.maint, await snap({ branch: 'main', commit: 'm1', plan: planA }));
+    const storeAfterMain = JSON.stringify(await s.backend.plans('demo').read('latest'));
+    await post(s, t.maint, await snap({ branch: 'feat/x', commit: 'cx1', plan: planB }));
+
+    expect(JSON.stringify(await s.backend.plans('demo').read('latest'))).toBe(storeAfterMain);
+    expect(await s.backend.plans('demo').read('plan-b')).toBeNull();
+    const plain = (await (await get(s, t.viewer, 'plans/latest')).json()) as RemediationPlan;
+    expect(plain.id).toBe('plan-a');
+    expect(await (await get(s, t.viewer, 'sarif')).text()).toBe(cliSarifText(plain));
+    const feat = (await (await get(s, t.viewer, 'plans/latest?branch=feat%2Fx')).json()) as { plan: RemediationPlan };
+    expect(feat.plan.id).toBe('plan-b');
+    expect(await (await get(s, t.viewer, 'sarif?branch=feat%2Fx')).text()).toBe(cliSarifText(planB));
+  });
+
+  // [claims: capabilities/gate-publish-anywhere#default-branch-plan-store]
+  it('merges the plans of master and of an unbranched snapshot, and leaves the store empty for a feature-only project', async () => {
+    const { s, t } = await start();
+    await post(s, t.maint, await snap({ branch: 'feat/only', commit: 'f1', plan: openPlan('plan-f') }));
+    expect(await s.backend.plans('demo').read('latest')).toBeNull();
+    expect((await get(s, t.viewer, 'sarif')).status).toBe(404);
+
+    await post(s, t.maint, await snap({ branch: 'master', commit: 'ms1', plan: openPlan('plan-master') }));
+    expect(((await s.backend.plans('demo').read('latest')) as RemediationPlan).id).toBe('plan-master');
+    const unbranched = await snap({ commit: 'u1', plan: openPlan('plan-none') });
+    delete unbranched.branch;
+    await post(s, t.maint, unbranched);
+    expect(((await s.backend.plans('demo').read('latest')) as RemediationPlan).id).toBe('plan-none');
+  });
+
   // [claims: capabilities/gate-publish-anywhere#branch-routes-safe]
   it('returns no spec or source text and masks credentials in a plan', async () => {
     const { s, t } = await start();
