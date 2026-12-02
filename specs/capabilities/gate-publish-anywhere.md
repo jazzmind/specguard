@@ -20,6 +20,7 @@ docs:
 history:
   - 2026-12-01-brief-for-request-6-sg-2-run-the-gate-an
   - 2026-12-02-brief-for-request-50-a-local-specguard-c
+  - 2026-12-02-local-gate-run-without-a-base-fails-closed
 ---
 
 # A gate run outside hosted CI publishes its plan and proof
