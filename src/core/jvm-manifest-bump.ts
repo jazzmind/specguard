@@ -47,18 +47,18 @@ function compareVersions(from: string, to: string): Compared {
   const a = VERSION.exec(from);
   const b = VERSION.exec(to);
   if (!a || !b || !/^([-._][\w.-]+)?$/.test(a[4] ?? '') || !/^([-._][\w.-]+)?$/.test(b[4] ?? '')) {
-    return { refusal: `${!a || !/^([-._][\w.-]+)?$/.test(a[4] ?? '') ? from : to} is not a version the parser can compare` };
+    return { refusal: `${quote(!a || !/^([-._][\w.-]+)?$/.test(a[4] ?? '') ? from : to)} is not a version the parser can compare` };
   }
-  if (/snapshot/i.test(from) || /snapshot/i.test(to)) return { refusal: `a SNAPSHOT version is involved (${from} to ${to})` };
-  if ((a[4] ?? '') !== (b[4] ?? '')) return { refusal: `the version qualifier changed (${from} to ${to})` };
+  if (/snapshot/i.test(from) || /snapshot/i.test(to)) return { refusal: `a SNAPSHOT version is involved (${quote(from)} to ${quote(to)})` };
+  if ((a[4] ?? '') !== (b[4] ?? '')) return { refusal: `the version qualifier changed (${quote(from)} to ${quote(to)})` };
   const n = (m: RegExpExecArray): number[] => [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0)];
   const [x, y] = [n(a), n(b)] as [number[], number[]];
   for (let k = 0; k < 3; k += 1) {
     if (x[k]! === y[k]!) continue;
-    if (x[k]! > y[k]!) return { refusal: `a downgrade from ${from} to ${to}` };
+    if (x[k]! > y[k]!) return { refusal: `a downgrade from ${quote(from)} to ${quote(to)}` };
     return { bump: (['major', 'minor', 'patch'] as const)[k]! };
   }
-  return { refusal: `the version number did not change (${from} to ${to})` };
+  return { refusal: `the version number did not change (${quote(from)} to ${quote(to)})` };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -71,6 +71,12 @@ function explains(oldLine: string, newLine: string, from: string, to: string): b
   }
   return false;
 }
+
+/** Refusals are posted to the pull request, so manifest text quoted in one is cut to this many characters. */
+const MAX_QUOTE = 120;
+
+/** At most `MAX_QUOTE` characters of manifest text, then `…` and how many were left out. */
+const quote = (text: string): string => (text.length <= MAX_QUOTE ? text : `${text.slice(0, MAX_QUOTE)}… (${text.length - MAX_QUOTE} more characters)`);
 
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -129,14 +135,14 @@ class Collector {
   /** A dependency on one side only is never a bump; a range on it is still named. */
   oneSided(kind: 'added' | 'removed', e: Entry): void {
     this.refuse(`dependency ${e.pkg} was ${kind}`, e.pkg);
-    if (e.version !== undefined && isRange(e.version)) this.refuse(`it uses the version range or dynamic version ${e.version}`, e.pkg);
+    if (e.version !== undefined && isRange(e.version)) this.refuse(`it uses the version range or dynamic version ${quote(e.version)}`, e.pkg);
   }
 
   /** Classify one dependency whose resolved version went from `from` to `to`. */
   versions(pkg: string, from: string | undefined, to: string | undefined, anchor?: Anchor): void {
     if (from === undefined && to === undefined) return;
     if (from === undefined || to === undefined) return this.refuse(`its version was ${from === undefined ? 'added' : 'removed'}`, pkg);
-    for (const v of [from, to]) if (isRange(v)) return this.refuse(`it uses the version range or dynamic version ${v}`, pkg);
+    for (const v of [from, to]) if (isRange(v)) return this.refuse(`it uses the version range or dynamic version ${quote(v)}`, pkg);
     if (from === to) return;
     const c = compareVersions(from, to);
     if ('refusal' in c) this.refuse(c.refusal, pkg);
@@ -339,7 +345,7 @@ function classifyPom(before: string, after: string, c: Collector, file: string):
     let bad = false;
     const v = substitute(e.version, (name) => pom.props.get(name), (name) => {
       bad = true;
-      c.refuse(`the version property \${${name}} is not defined in ${file} (it may come from a parent POM or the command line)`, e.pkg);
+      c.refuse(`the version property \${${quote(name)}} is not defined in ${file} (it may come from a parent POM or the command line)`, e.pkg);
     }, touched);
     return bad ? null : v;
   };
@@ -362,7 +368,7 @@ function classifyPom(before: string, after: string, c: Collector, file: string):
   for (const [key, ea] of b.boms) {
     const eb = a.boms.get(key);
     if (!eb) c.refuse(`BOM import ${ea.pkg} was added; the parser does not guess what versions a BOM changes`, ea.pkg);
-    else if (resolve(a, eb) !== resolve(b, ea)) c.refuse(`BOM import ${ea.pkg} changed (${eb.version ?? 'no version'} to ${ea.version ?? 'no version'}); the parser does not guess what versions a BOM changes`, ea.pkg);
+    else if (resolve(a, eb) !== resolve(b, ea)) c.refuse(`BOM import ${ea.pkg} changed (${quote(eb.version ?? 'no version')} to ${quote(ea.version ?? 'no version')}); the parser does not guess what versions a BOM changes`, ea.pkg);
   }
   for (const [key, eb] of a.boms) if (!b.boms.has(key)) c.refuse(`BOM import ${eb.pkg} was removed; the parser does not guess what versions a BOM changes`, eb.pkg);
 }
@@ -370,7 +376,7 @@ function classifyPom(before: string, after: string, c: Collector, file: string):
 // ---------------------------------------------------------------------------------------------------------------
 // build.gradle and build.gradle.kts
 
-const DEP = /(['"])([\w.-]+):([\w.-]+):((?:[^'":@\s$]|\$\{[^}]*\}|\$(?!\{))+)((?:[:@][^'"\s]*)?)\1/g;
+const DEP = /(['"])([\w.-]+):([\w.-]+):((?:[^'":@\s$]|\$\{[^}\n]*\}|\$(?!\{))+)((?:[:@][^'"\s]*)?)\1/g;
 const DEP_WHOLE = new RegExp(`^(?:${DEP.source})$`);
 const COORD = /(['"])([\w.-]+):([\w.-]+):([^'"\n]*)\1/g;
 const PLATFORM = /\b(enforcedPlatform|platform)\s*\(\s*(['"])([^'"]*)\2\s*\)/g;
@@ -386,7 +392,37 @@ interface Gradle {
   unreadable: string[];
 }
 
-function readGradle(src: string): Gradle {
+/**
+ * Replaces every `//` line comment and block comment with spaces, keeping each newline so line numbers do not
+ * move. One forward pass; a quote opens a string only until the end of its line, and `//` or `/*` inside a string is text.
+ */
+function blankComments(src: string): string {
+  let out = '';
+  let at = 0;
+  let i = 0;
+  const blank = (to: number): void => {
+    out += src.slice(at, i) + src.slice(i, to).replace(/[^\n]/g, ' ');
+    at = to;
+    i = to;
+  };
+  while (i < src.length) {
+    const ch = src[i]!;
+    if (ch === '"' || ch === "'") {
+      for (i += 1; i < src.length && src[i] !== ch && src[i] !== '\n'; i += 1) if (src[i] === '\\' && src[i + 1] !== '\n') i += 1;
+      if (src[i] === ch) i += 1;
+    } else if (ch === '/' && src[i + 1] === '/') {
+      const nl = src.indexOf('\n', i);
+      blank(nl === -1 ? src.length : nl);
+    } else if (ch === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2);
+      blank(end === -1 ? src.length : end + 2);
+    } else i += 1;
+  }
+  return out + src.slice(at);
+}
+
+function readGradle(raw: string): Gradle {
+  const src = blankComments(raw);
   const g: Gradle = { vars: new Map(), deps: new Map(), platforms: new Map(), constraints: [], unreadable: [] };
   for (const m of src.matchAll(ASSIGN)) {
     const name = m[1] ?? m[5];
@@ -421,17 +457,17 @@ function classifyGradle(before: string, after: string, c: Collector): void {
 
   const resolver = (g: Gradle, pkg: string, touched: string[] = []) => (value: string): string | undefined => {
     let bad = false;
-    const out = value.replace(/\$\{([^}]+)\}|\$(\w+)/g, (whole, braced: string | undefined, bare: string | undefined) => {
+    const out = value.replace(/\$\{([^}\n]+)\}|\$(\w+)/g, (whole, braced: string | undefined, bare: string | undefined) => {
       const name = (braced ?? bare)!;
       touched.push(name);
       const values = g.vars.get(name);
       if (!values) {
-        c.refuse(`the version variable ${name} is not defined in this file (it may live in gradle.properties or a version catalog)`, pkg || undefined);
+        c.refuse(`the version variable ${quote(name)} is not defined in this file (it may live in gradle.properties or a version catalog)`, pkg || undefined);
         bad = true;
         return whole;
       }
       if (values.size > 1) {
-        c.refuse(`the version variable ${name} is defined more than once with different values`, pkg || undefined);
+        c.refuse(`the version variable ${quote(name)} is defined more than once with different values`, pkg || undefined);
         bad = true;
         return whole;
       }
@@ -444,7 +480,7 @@ function classifyGradle(before: string, after: string, c: Collector): void {
   for (const k of new Set([...a.constraints, ...b.constraints])) c.refuse(`it uses a ${k} version constraint, which the parser does not read`);
 
   for (const v of new Set([...a.unreadable, ...b.unreadable])) {
-    c.refuse(isRange(v.trim()) || /[[(]/.test(v) ? `it uses the version range or dynamic version ${v}` : `a dependency version the parser cannot read: ${v}`);
+    c.refuse(isRange(v.trim()) || /[[(]/.test(v) ? `it uses the version range or dynamic version ${quote(v)}` : `a dependency version the parser cannot read: ${quote(v)}`);
   }
 
   const platformText = (g: Gradle, key: string): string => {
@@ -454,7 +490,7 @@ function classifyGradle(before: string, after: string, c: Collector): void {
   for (const key of new Set([...a.platforms.keys(), ...b.platforms.keys()])) {
     const [x, y] = [a.platforms.has(key) ? platformText(a, key) : undefined, b.platforms.has(key) ? platformText(b, key) : undefined];
     if (x === y) continue;
-    c.refuse(`${key.split('(')[0]} import ${key.slice(key.indexOf('(') + 1, -1)} changed; the parser does not guess what versions a platform changes`);
+    c.refuse(`${key.split('(')[0]} import ${quote(key.slice(key.indexOf('(') + 1, -1))} changed; the parser does not guess what versions a platform changes`);
   }
 
   type Side = Entry & { resolved?: string; touched: string[] };
@@ -500,7 +536,7 @@ function classifyLock(before: string, after: string, c: Collector): void {
   const a = readLock(before);
   const b = readLock(after);
   c.diff(a.deps, b.deps, (e) => e.version, { kind: 'lock' });
-  for (const line of [...a.other, ...b.other]) if (a.other.has(line) !== b.other.has(line)) c.refuse(`a lockfile line the parser cannot read changed: ${line}`);
+  for (const line of [...a.other, ...b.other]) if (a.other.has(line) !== b.other.has(line)) c.refuse(`a lockfile line the parser cannot read changed: ${quote(line)}`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

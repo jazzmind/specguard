@@ -29,8 +29,9 @@ describe('hardening: line-bounded Gradle variables', () => {
 
   // [claims: capabilities/jvm-manifest-bumps#gradle-brace-line-bounded]
   it('treats an unterminated ${ as unreadable on its own line only', () => {
-    const g = (v: string): string => `dependencies {\n  implementation "x:y:${'${'}\n  implementation "g:a:${v}"\n}\n`;
+    const g = (v: string): string => `dependencies {\n  implementation "x:y:${'${'}"\n  implementation "g:a:${v}"\n}\n`;
     const r = classifyJvmManifest('build.gradle', g('1.0.0'), g('1.0.1'));
+    expect(reasons(r)).toMatch(/cannot read/);
     expect(worstJvmBump([r]).bump).toBe('unknown');
     // a brace closed on a later line is not a variable reference
     const spans = (v: string): string => `implementation "g:a:${'${'}\nfoo}"\nimplementation "h:b:${v}"\n`;
