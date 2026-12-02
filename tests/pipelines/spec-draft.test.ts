@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,8 +8,9 @@ vi.mock('../../src/core/llm.js', () => ({ llmGenerateObject: vi.fn(), llmGenerat
 import { loadConfig } from '../../src/core/config.js';
 import { llmGenerateObject } from '../../src/core/llm.js';
 import { buildSpecGraph } from '../../src/core/spec-graph.js';
-import { runSpecDraft } from '../../src/pipelines/spec-draft.js';
+import { capabilityTarget, runSpecDraft, scaledTarget } from '../../src/pipelines/spec-draft.js';
 import { runSpecIndex } from '../../src/pipelines/spec-index.js';
+import { installStandIn } from '../helpers/draft-model.js';
 import { makeRepo, type TmpRepo } from '../helpers/repo.js';
 
 const mocked = llmGenerateObject as unknown as ReturnType<typeof vi.fn>;
@@ -217,5 +218,183 @@ describe('spec index [spec-index]', () => {
     await runSpecDraft(await loadConfig(repo.dir), {});
     expect(summarizeCalls()).toBe(first * 2);
     resolve.mockReturnValue([{ model: 'm' }]);
+  });
+});
+
+// --- spec draft at scale ---------------------------------------------------------------------------------------------
+
+const fn = (name: string, fill = 195): string => `export function ${name}(x: number): number {\n${'  // filler line of padding text\n'.repeat(fill)}  return x;\n}\n\n`;
+const bigFile = (): string => ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta'].map((n) => fn(n)).join('');
+
+/** A repository with nothing in it but its config. */
+function freshRepo(extra: Record<string, unknown> = {}): TmpRepo {
+  const r = makeRepo(extra);
+  rmSync(path.join(r.dir, 'src/core/awards.ts'));
+  return r;
+}
+
+/** `count` small files spread over `areas` areas of `dirs` directories each: src/a0/d0/f0.ts ... */
+function spread(r: TmpRepo, count: number, areas: number, dirs: number): void {
+  for (let i = 0; i < count; i += 1) r.write(`src/a${i % areas}/d${Math.floor(i / areas) % dirs}/f${i}.ts`, `export const f${i} = ${i};\n`);
+}
+
+describe('capability target [target]', () => {
+  // [claims: capabilities/spec-draft-at-scale#target-grows-with-repository]
+  it('keeps 8-15 below the level threshold and grows with the file count above it, capped by maxCapabilities', () => {
+    expect(capabilityTarget(120, {})).toEqual(scaledTarget(120));
+    expect(capabilityTarget(400, {})).toEqual([8, 15]);
+    expect(capabilityTarget(1200, {})).toEqual([20, 40]);
+    expect(capabilityTarget(2500, {})).toEqual([42, 84]);
+    expect(capabilityTarget(1200, { maxCapabilities: 30 })).toEqual([20, 30]);
+    expect(capabilityTarget(1200, { maxCapabilities: 10 })).toEqual([10, 10]);
+    expect(capabilityTarget(150, { levelThreshold: 100 })).toEqual([3, 5]);
+    expect(capabilityTarget(150, {})).toEqual(scaledTarget(150));
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#target-grows-with-repository]
+  it('always uses an explicit granularity.target as given', () => {
+    expect(capabilityTarget(5000, { target: [3, 4], maxCapabilities: 2 })).toEqual([3, 4]);
+    expect(capabilityTarget(10, { target: [8, 15] })).toEqual([8, 15]);
+  });
+});
+
+describe('spec draft at scale [scale]', () => {
+  let stand: ReturnType<typeof installStandIn>;
+  const clusterPrompts = (): string[] => stand.prompts('cluster');
+
+  beforeEach(() => {
+    stand = installStandIn(mocked);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#pieces-not-cuts]
+  // [claims: capabilities/spec-draft-at-scale#composed-file-summary]
+  // [claims: capabilities/spec-draft-at-scale#piece-cache]
+  it('summarises a 40,000-character file whole, by piece, and re-summarises only the piece that changed [large-file]', async () => {
+    repo = freshRepo();
+    repo.write('src/big/engine.ts', bigFile());
+    expect(bigFile().length).toBeGreaterThan(39_000);
+    const config = await loadConfig(repo.dir);
+    await runSpecDraft(config, { yes: true });
+
+    const pieceCalls = stand.prompts('summarize').filter((p) => p.includes('--- SOURCE START ---'));
+    const composeCalls = stand.prompts('summarize').filter((p) => !p.includes('--- SOURCE START ---'));
+    expect(pieceCalls).toHaveLength(6);
+    expect(composeCalls).toHaveLength(1);
+    for (const call of stand.calls) expect(call.prompt).not.toContain('(truncated)');
+    // The model answered the composition with 500 characters; the file's summary is held to 240 like any other.
+    const line = clusterPrompts()[0]!.split('\n').find((l) => l.startsWith('src/big/engine.ts — '))!;
+    expect(line.length).toBeLessThanOrEqual('src/big/engine.ts — '.length + 240);
+
+    stand.calls.length = 0;
+    writeFileSync(path.join(repo.dir, 'src/big/engine.ts'), bigFile().replace(fn('gamma'), fn('gamma', 196)));
+    await runSpecDraft(config, { yes: true });
+    expect(stand.prompts('summarize').filter((p) => p.includes('--- SOURCE START ---'))).toHaveLength(1);
+    expect(stand.prompts('summarize').filter((p) => !p.includes('--- SOURCE START ---'))).toHaveLength(1);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#key-file-outline]
+  it('shows a file over the cap to the synthesis model as an outline of its symbols and piece summaries [outline]', async () => {
+    repo = freshRepo();
+    repo.write('src/big/engine.ts', bigFile());
+    await runSpecDraft(await loadConfig(repo.dir), { yes: true });
+    const prompt = stand.prompts('spec-draft')[0]!;
+    expect(prompt).not.toContain('(truncated)');
+    expect(prompt).toContain('export function alpha(x: number): number');
+    expect(prompt).toContain('export function zeta(x: number): number');
+    expect(prompt).toContain('does a thing');
+    expect(prompt).not.toContain('filler line of padding text');
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#key-file-outline]
+  it('counts the outline, not 12,000 characters, against the key-file budget [outline-budget]', async () => {
+    repo = freshRepo();
+    // A handler is listed first among the key files, so the budget it takes decides how many small files still fit.
+    repo.write('src/big/handler.ts', bigFile());
+    for (let i = 0; i < 14; i += 1) repo.write(`src/big/small${i}.ts`, `// ${'padding '.repeat(180)}\nexport const s${i} = ${i};\n`);
+    await runSpecDraft(await loadConfig(repo.dir), { yes: true });
+    const prompt = stand.prompts('spec-draft')[0]!;
+    const keyBlocks = prompt.slice(prompt.indexOf('Key source files:')).match(/^### src\//gm) ?? [];
+    expect(keyBlocks.length).toBeGreaterThanOrEqual(13);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#levelled-clustering]
+  // [claims: capabilities/spec-draft-at-scale#target-grows-with-repository]
+  it('clusters a small repository in one call asking for 8 to 15 capabilities [small-one-call]', async () => {
+    repo = freshRepo();
+    spread(repo, 120, 1, 10);
+    await runSpecDraft(await loadConfig(repo.dir), {});
+    expect(stand.count('cluster')).toBe(1);
+    expect(clusterPrompts()[0]).toContain('between 8 and 15 capabilities');
+    expect(clusterPrompts()[0]).not.toContain('Area results:');
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#levelled-clustering]
+  // [claims: capabilities/spec-draft-at-scale#target-grows-with-repository]
+  it('clusters a large repository by area, then merges once, into a count that grows with it [levelled]', async () => {
+    repo = freshRepo({ granularity: { maxCapabilities: 60 } });
+    spread(repo, 1200, 6, 4);
+    const r = await runSpecDraft(await loadConfig(repo.dir), {});
+    const areaCalls = clusterPrompts().filter((p) => !p.includes('Area results:'));
+    const mergeCalls = clusterPrompts().filter((p) => p.includes('Area results:'));
+    expect(areaCalls).toHaveLength(6);
+    expect(mergeCalls).toHaveLength(1);
+    // Each area call sees the files of one area only.
+    for (const p of areaCalls) expect(new Set([...p.matchAll(/^src\/(a\d)\//gm)].map((m) => m[1])).size).toBe(1);
+    expect(mergeCalls[0]).toContain('between 20 and 40 capabilities');
+    const map = JSON.parse(readFileSync(path.join(repo.dir, '.specguard/spec-map.json'), 'utf8')) as { capabilities: unknown[] };
+    expect(map.capabilities.length).toBe(24);
+    expect(r.exitCode).toBe(0);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#levelled-map-checks]
+  it('owns every file, drops globs that match nothing, and applies guidance and the count retry to the merge call [levelled-checks]', async () => {
+    type Cap = { id: string; sources: string[] };
+    const firstAnswers: Array<{ name: string; first: (caps: Cap[]) => Cap[]; nudge: string }> = [
+      { name: 'malformed id', first: (caps) => [{ ...caps[0]!, id: 'Not_Kebab' }, ...caps.slice(1)], nudge: 'was rejected' },
+      { name: 'too few capabilities', first: (caps) => caps.slice(0, 3), nudge: 'previous answer had 3 capabilities' },
+    ];
+    for (const variant of firstAnswers) {
+      stand = installStandIn(mocked);
+      repo = freshRepo({ granularity: { levelThreshold: 100, target: [10, 14] } });
+      spread(repo, 240, 4, 3);
+      const base = mocked.getMockImplementation() as (o: { pipeline: string; prompt: string }) => Promise<unknown>;
+      let merges = 0;
+      mocked.mockImplementation(async (o: { pipeline: string; prompt: string }) => {
+        const answer = (await base(o)) as { capabilities: Cap[] };
+        if (o.pipeline !== 'cluster' || !o.prompt.includes('Area results:')) return answer;
+        merges += 1;
+        // The first merge answer is faulty; the second is enough, with one capability owning nothing real.
+        if (merges === 1) return { ...answer, capabilities: variant.first(answer.capabilities) };
+        return { ...answer, capabilities: [...answer.capabilities, { ...answer.capabilities[0]!, id: 'ghosts', sources: ['src/ghost/**'] }] };
+      });
+      const r = await runSpecDraft(await loadConfig(repo.dir), { guidance: 'Name capabilities after their directory.' });
+      const mergePrompts = stand.prompts('cluster').filter((p) => p.includes('Area results:'));
+      expect(mergePrompts, variant.name).toHaveLength(2);
+      for (const p of mergePrompts) expect(p).toContain('Name capabilities after their directory.');
+      expect(mergePrompts[1], variant.name).toContain(variant.nudge);
+      const map = JSON.parse(readFileSync(path.join(repo.dir, '.specguard/spec-map.json'), 'utf8')) as { capabilities: Cap[] };
+      const ids = map.capabilities.map((c) => c.id);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(ids.every((id) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id))).toBe(true);
+      expect(map.capabilities.flatMap((c) => c.sources)).not.toContain('src/ghost/**');
+      expect(r.messages.join('\n')).toContain('src/ghost/**');
+      expect(readFileSync(path.join(repo.dir, '.specguard/spec-map.md'), 'utf8')).not.toContain('Unowned source files');
+    }
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#run-cost-line]
+  it('ends with one line giving the model calls by pipeline and the cost from the usage ledger, also in the result messages [cost-line]', async () => {
+    repo = freshRepo({ granularity: { target: [2, 3] } });
+    repo.write('src/auth/login.ts', 'export const login = 1;\n');
+    repo.write('src/shop/cart.ts', 'export const cart = 1;\n');
+    repo.write('src/core/awards.ts', 'export const awards = 1;\n');
+    stand.ledgerRoot = repo.dir;
+    const lines: string[] = [];
+    const r = await runSpecDraft(await loadConfig(repo.dir), { yes: true, onLog: (l) => lines.push(l) });
+    const cost = r.messages.filter((m) => m.startsWith('[cost]'));
+    expect(cost).toHaveLength(1);
+    expect(cost[0]).toBe('[cost] model calls: cluster 1, spec-draft 3, summarize 3; cost $0.0700 from the usage ledger');
+    expect(r.messages[r.messages.length - 1]).toBe(cost[0]);
+    expect(lines).toContain(cost[0]);
   });
 });

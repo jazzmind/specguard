@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest';
+
+import { splitIntoPieces } from '../../src/core/source-pieces.js';
+
+const sigs = (file: string, text: string, cap: number): string[] => splitIntoPieces(file, text, cap).map((p) => p.signature);
+const joined = (file: string, text: string, cap: number): string => splitIntoPieces(file, text, cap).map((p) => p.text).join('');
+
+describe('source pieces [source-pieces]', () => {
+  // [claims: capabilities/spec-draft-at-scale#pieces-not-cuts]
+  it('keeps a file within the cap as one piece, unchanged', () => {
+    const text = 'export const a = 1;\nexport const b = 2;\n';
+    const pieces = splitIntoPieces('src/a.ts', text, 12_000);
+    expect(pieces).toHaveLength(1);
+    expect(pieces[0]!.text).toBe(text);
+    expect(pieces[0]!.startLine).toBe(1);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#pieces-not-cuts]
+  it('splits TypeScript at top-level declarations and route registrations, keeping doc comments and imports with their piece', () => {
+    const text = [
+      "import x from 'y';",
+      '',
+      '/** Alpha does the first thing. */',
+      'export function alpha() {',
+      '  return 1;',
+      '}',
+      '',
+      'export class Beta {',
+      '  m() {}',
+      '}',
+      '',
+      "router.get('/orchard/pears', (req, res) => {",
+      '  res.send(1);',
+      '});',
+      '',
+      'export const GAMMA = 3;',
+      '',
+    ].join('\n');
+    expect(sigs('src/a.ts', text, 100)).toEqual(['export function alpha()', 'export class Beta', "router.get('/orchard/pears', (req, res) =>", 'export const GAMMA = 3;']);
+    const pieces = splitIntoPieces('src/a.ts', text, 100);
+    expect(pieces[0]!.text.startsWith("import x from 'y';")).toBe(true);
+    expect(pieces[0]!.text).toContain('/** Alpha does the first thing. */');
+    expect(pieces[1]!.startLine).toBe(8);
+    expect(joined('src/a.ts', text, 100)).toBe(text);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#pieces-not-cuts]
+  it('splits JavaScript, Python, Java, Kotlin and Go by their declarations', () => {
+    const js = 'const a = () => {\n  return 1;\n};\n\nmodule.exports = { a };\n\nfunction b() {\n  return 2;\n}\n';
+    expect(sigs('lib/x.js', js, 40)).toEqual(['const a = () =>', 'module.exports = { a };', 'function b()']);
+
+    const py = ['import os', '', '@app.get("/pears")', 'def pears():', '    return 1', '', 'class Beta:', '    def m(self):', '        pass', '', 'LIMIT = 3', ''].join('\n');
+    expect(sigs('app/x.py', py, 40)).toEqual(['@app.get("/pears") def pears():', 'class Beta:', 'LIMIT = 3']);
+
+    const java = ['package demo;', '', 'public class Orchard {', '    private int count;', '', '    @Override', '    public int pears(int n) {', '        return n;', '    }', '', '    private void tidy() {', '    }', '}', ''].join('\n');
+    expect(sigs('src/Orchard.java', java, 60)).toEqual(['public class Orchard', '@Override public int pears(int n)', 'private void tidy()']);
+
+    const kt = ['class Basket(val n: Int) {', '    fun add(x: Int): Int {', '        return x', '    }', '}', '', 'fun top(): Int {', '    return 1', '}', ''].join('\n');
+    expect(sigs('src/Basket.kt', kt, 40)).toEqual(['class Basket(val n: Int)', 'fun add(x: Int): Int', 'fun top(): Int']);
+
+    const go = ['package main', '', 'import "fmt"', '', 'func Alpha() {', '\tfmt.Println(1)', '}', '', 'type Beta struct {', '\tX int', '}', '', 'func (b Beta) Gamma() int {', '\treturn b.X', '}', ''].join('\n');
+    expect(sigs('cmd/x.go', go, 40)).toEqual(['func Alpha()', 'type Beta struct', 'func (b Beta) Gamma() int']);
+
+    for (const [file, text, cap] of [['lib/x.js', js, 40], ['app/x.py', py, 40], ['src/Orchard.java', java, 60], ['src/Basket.kt', kt, 40], ['cmd/x.go', go, 40]] as const) {
+      expect(joined(file, text, cap)).toBe(text);
+    }
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#pieces-not-cuts]
+  it('chunks other languages at line boundaries, losing nothing and staying within the cap', () => {
+    const text = Array.from({ length: 40 }, (_, i) => `line ${i} of a ruby file`).join('\n') + '\n';
+    const pieces = splitIntoPieces('lib/x.rb', text, 120);
+    expect(pieces.length).toBeGreaterThan(3);
+    for (const p of pieces) {
+      expect(p.text.length).toBeLessThanOrEqual(120);
+      expect(p.text.endsWith('\n')).toBe(true);
+    }
+    expect(pieces.map((p) => p.text).join('')).toBe(text);
+    expect(pieces[1]!.startLine).toBe(pieces[0]!.text.split('\n').length);
+    expect(pieces[0]!.signature).toMatch(/^lines 1-\d+$/);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#pieces-not-cuts]
+  it('chunks a declaration longer than the cap and a language file with fewer than two declarations', () => {
+    const body = Array.from({ length: 30 }, (_, i) => `  const v${i} = ${i};`).join('\n');
+    const text = `export function huge() {\n${body}\n}\n\nexport const tail = 1;\n`;
+    const pieces = splitIntoPieces('src/a.ts', text, 150);
+    expect(pieces.every((p) => p.text.length <= 150)).toBe(true);
+    expect(pieces.map((p) => p.text).join('')).toBe(text);
+    expect(pieces.filter((p) => p.signature.startsWith('export function huge()')).length).toBeGreaterThan(1);
+    expect(pieces[pieces.length - 1]!.signature).toBe('export const tail = 1;');
+
+    const flat = Array.from({ length: 30 }, (_, i) => `  call(${i});`).join('\n') + '\n';
+    const flatPieces = splitIntoPieces('src/b.ts', flat, 100);
+    expect(flatPieces.length).toBeGreaterThan(1);
+    expect(flatPieces[0]!.signature).toMatch(/^lines 1-/);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#pieces-not-cuts]
+  it('never cuts a line, even one longer than the cap', () => {
+    const long = 'x'.repeat(500);
+    const text = `short\n${long}\nshort again\n`;
+    const pieces = splitIntoPieces('data/x.txt', text, 100);
+    expect(pieces.some((p) => p.text.includes(long))).toBe(true);
+    expect(pieces.map((p) => p.text).join('')).toBe(text);
+  });
+});
