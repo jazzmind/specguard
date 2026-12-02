@@ -1,13 +1,23 @@
 import { describe, expect, it } from 'vitest';
 
-import { autoMergeDecision, hasRequiredChecks, isManifestFile, majorOf, type AutoMergeInput } from '../../src/core/auto-merge-policy.js';
+import { autoMergeDecision, hasRequiredChecks, isManifestFile, majorOf, TRUST_RUNGS, trustRungFromConfig, type AutoMergeInput } from '../../src/core/auto-merge-policy.js';
+
+const lock = (v: Record<string, string>, extra: string[] = []): string =>
+  JSON.stringify({ lockfileVersion: 3, packages: { '': {}, ...Object.fromEntries([...Object.keys(v), ...extra].map((n) => [`node_modules/${n}`, { version: v[n] ?? '1.0.0' }])) } });
+const pj = (deps: Record<string, string>): string => JSON.stringify({ dependencies: deps });
 
 const ok: AutoMergeInput = {
   configEnabled: true,
   flag: true,
   changeType: 'dependency',
   changedFiles: ['package.json', 'package-lock.json'],
-  candidate: { package: 'lodash', fromVersion: '4.17.20', toVersion: '4.17.21', bump: 'patch' },
+  candidate: { package: 'lodash', fromVersion: '4.17.20', toVersion: '4.17.21', bump: 'patch', mode: 'direct', advisoryIds: ['GHSA-1'] },
+  findingGone: { scannedHead: 'abc123', remaining: [] },
+  shippedHead: 'abc123',
+  intentApproved: { claims: ['capabilities/a#one'], unapproved: [] },
+  lockfiles: [{ file: 'package-lock.json', before: lock({ lodash: '4.17.20' }), after: lock({ lodash: '4.17.21' }) }],
+  manifests: [{ file: 'package.json', before: pj({ lodash: '^4.17.20' }), after: pj({ lodash: '^4.17.21' }) }],
+  trustRung: 'minor',
   verdict: 'PRESERVED',
   verdictReasons: [],
   selectedTests: 4,
@@ -21,7 +31,7 @@ describe('auto-merge policy [auto-merge-policy]', () => {
   // [claims: capabilities/security-and-remediation#auto-merge-policy]
   it('allows a patch bump of manifests and lockfiles that kept every proof', () => {
     expect(decide({})).toEqual({ eligible: true, failed: [] });
-    expect(decide({ candidate: { package: 'next', fromVersion: '14.1.0', toVersion: '14.2.0', bump: 'minor' } }).eligible).toBe(true);
+    expect(decide({ candidate: { package: 'lodash', advisoryIds: ['GHSA-1'], fromVersion: '14.1.0', toVersion: '14.2.0', bump: 'minor' } }).eligible).toBe(true);
   });
 
   // [claims: capabilities/security-and-remediation#auto-merge-policy]
@@ -43,14 +53,14 @@ describe('auto-merge policy [auto-merge-policy]', () => {
 
   // [claims: capabilities/security-and-remediation#auto-merge-policy]
   it('allows patch bumps, minor bumps from 1.0 on, and never major or unknown bumps', () => {
-    const bump = (b: AutoMergeInput['candidate']['bump'], to: string) => decide({ candidate: { package: 'x', fromVersion: '1.0.0', toVersion: to, bump: b } });
+    const bump = (b: AutoMergeInput['candidate']['bump'], to: string) => decide({ candidate: { package: 'lodash', advisoryIds: ['GHSA-1'], fromVersion: '1.0.0', toVersion: to, bump: b } });
     expect(bump('patch', '0.3.4').eligible).toBe(true); // a 0.x patch is still a patch
     expect(bump('minor', '1.3.0').eligible).toBe(true);
     expect(bump('minor', '0.4.0').failed.join()).toMatch(/below version 1.0/);
     expect(bump('minor', 'weird').eligible).toBe(false);
     expect(bump('major', '2.0.0').failed.join()).toMatch(/major version bump/);
     expect(bump('unknown', '2.0.0').failed.join()).toMatch(/unknown version bump/);
-    expect(decide({ allowMinor: false, candidate: { package: 'x', fromVersion: '1.0.0', toVersion: '1.1.0', bump: 'minor' } }).failed.join()).toMatch(/minor bumps are turned off/);
+    expect(decide({ allowMinor: false, candidate: { package: 'lodash', advisoryIds: ['GHSA-1'], fromVersion: '1.0.0', toVersion: '1.1.0', bump: 'minor' } }).failed.join()).toMatch(/minor bumps are turned off/);
     expect(decide({ denyPackages: ['lodash'] }).failed.join()).toMatch(/lodash is on remediate.autoMerge.denyPackages/);
     expect(majorOf('v2.1.0-beta.1')).toBe(2);
     expect(majorOf('nope')).toBeUndefined();
@@ -83,5 +93,97 @@ describe('auto-merge policy [auto-merge-policy]', () => {
     expect(hasRequiredChecks('{"message":"Branch not protected"}')).toBe(false);
     expect(hasRequiredChecks('not json')).toBe(false);
     expect(hasRequiredChecks('')).toBe(false);
+  });
+
+  // [claims: capabilities/auto-merge-gate#missing-input-refuses]
+  it('refuses one reason per input the caller did not supply', () => {
+    for (const k of ['findingGone', 'intentApproved', 'lockfiles', 'trustRung'] as const) {
+      const d = decide({ [k]: undefined });
+      expect(d.eligible, k).toBe(false);
+      expect(d.failed.length, k).toBeGreaterThanOrEqual(1);
+    }
+    const none = decide({ findingGone: undefined, intentApproved: undefined, lockfiles: undefined, trustRung: undefined });
+    expect(none.failed.filter((f) => /not supplied/.test(f))).toHaveLength(4);
+  });
+
+  // [claims: capabilities/auto-merge-gate#finding-gone-at-head]
+  it('needs the advisory gone at exactly the shipped commit', () => {
+    expect(decide({ findingGone: { scannedHead: '', remaining: [] } }).eligible).toBe(false);
+    expect(decide({ findingGone: { scannedHead: 'other', remaining: [] } }).failed.join()).toMatch(/shipped commit/);
+    expect(decide({ shippedHead: undefined }).eligible).toBe(false);
+    expect(decide({ findingGone: { scannedHead: 'abc123', remaining: ['GHSA-1'] } }).failed.join()).toMatch(/GHSA-1/);
+    expect(decide({ findingGone: { scannedHead: 'abc123', remaining: ['GHSA-OTHER'] } }).eligible).toBe(true);
+    expect(decide({ candidate: { ...ok.candidate, advisoryIds: [] } }).eligible).toBe(false);
+  });
+
+  // [claims: capabilities/auto-merge-gate#intent-approved-by-claims]
+  it('needs claims and none unapproved, and lists up to five', () => {
+    expect(decide({ intentApproved: { claims: [], unapproved: [] } }).eligible).toBe(false);
+    const six = Array.from({ length: 6 }, (_, n) => `capabilities/a#c${n}`);
+    const d = decide({ intentApproved: { claims: six, unapproved: six } });
+    expect(d.eligible).toBe(false);
+    expect(d.failed.join()).toContain('capabilities/a#c4');
+    expect(d.failed.join()).not.toContain('capabilities/a#c5');
+  });
+
+  // [claims: capabilities/auto-merge-gate#no-new-transitive]
+  it('refuses a missing, unreadable or growing lockfile, but not a version change', () => {
+    expect(decide({ lockfiles: [] }).failed.join()).toMatch(/package-lock.json/);
+    expect(decide({ lockfiles: [{ file: 'package-lock.json', before: '{bad', after: '{bad' }] }).failed.join()).toMatch(/unreadable/);
+    const grew = decide({ lockfiles: [{ file: 'package-lock.json', before: lock({ lodash: '4.17.20' }), after: lock({ lodash: '4.17.21' }, ['evil-a', 'evil-b', 'evil-c', 'evil-d']) }] });
+    expect(grew.eligible).toBe(false);
+    expect(grew.failed.join()).toContain('evil-a');
+    expect(grew.failed.join()).not.toContain('evil-d');
+    expect(decide({}).eligible).toBe(true); // a version change only
+  });
+
+  // [claims: capabilities/auto-merge-gate#trust-rung-table]
+  it('reads the rung from one table; the default and any unknown value is none', () => {
+    expect(Object.keys(TRUST_RUNGS).sort()).toEqual(['minor', 'none', 'patch']);
+    expect(TRUST_RUNGS.none).toEqual([]);
+    expect(trustRungFromConfig(undefined)).toBe('none');
+    expect(trustRungFromConfig({ enabled: true })).toBe('none');
+    expect(trustRungFromConfig({ trustRung: 'everything' })).toBe('none');
+    expect(trustRungFromConfig({ trustRung: 'patch' })).toBe('patch');
+    expect(decide({ trustRung: 'none' }).failed.join()).toMatch(/trust rung allows nothing/);
+    expect(decide({ trustRung: 'bogus' }).failed.join()).toMatch(/trust rung allows nothing/);
+  });
+
+  // [claims: capabilities/auto-merge-gate#change-class-within-rung]
+  it('classifies the change and refuses a class the rung does not allow', () => {
+    const minor = { ...ok.candidate, fromVersion: '1.0.0', toVersion: '1.1.0', bump: 'minor' as const };
+    expect(decide({ trustRung: 'patch' }).eligible).toBe(true);
+    expect(decide({ trustRung: 'patch', candidate: minor }).failed.join()).toMatch(/minor-bump/);
+    expect(decide({ trustRung: 'minor', candidate: minor }).eligible).toBe(true);
+    expect(decide({ trustRung: 'minor', candidate: { ...ok.candidate, mode: 'override' } }).failed.join()).toMatch(/override-pin/);
+    expect(decide({ candidate: { ...ok.candidate, bump: 'unknown' } }).failed.join()).toMatch(/cannot be determined/);
+    expect(decide({ manifests: [] }).failed.join()).toMatch(/cannot be determined/);
+  });
+
+  // [claims: capabilities/auto-merge-gate#never-rung-classes]
+  it('never lets a new direct dependency, a major bump or a CI or auth file merge at any rung', () => {
+    const added = { file: 'package.json', before: pj({ lodash: '^4.17.20' }), after: pj({ lodash: '^4.17.21', 'left-pad': '^1.0.0' }) };
+    const d = decide({ manifests: [added] });
+    expect(d.eligible).toBe(false);
+    expect(d.failed.join()).toMatch(/new direct dependency.*left-pad/);
+    expect(decide({ candidate: { ...ok.candidate, toVersion: '5.0.0', bump: 'major' } }).eligible).toBe(false);
+    for (const f of ['.github/workflows/ci.yml', '.gitlab-ci.yml', 'Jenkinsfile', '.circleci/config.yml', 'action.yml', 'src/auth.ts', 'x/oidc-config.json', 'sso.json', 'my-credentials.json']) {
+      const r = decide({ changedFiles: ['package.json', 'package-lock.json', f] });
+      expect(r.eligible, f).toBe(false);
+      expect(r.failed.join(), f).toContain(f);
+    }
+    expect(JSON.stringify(TRUST_RUNGS)).not.toMatch(/major|new-direct|workflow|auth/);
+  });
+
+  // [claims: capabilities/auto-merge-gate#off-by-default-both]
+  it('arms nothing when only one of enabled and the rung is set', () => {
+    expect(decide({ configEnabled: false, trustRung: 'patch' }).eligible).toBe(false);
+    expect(decide({ configEnabled: true, trustRung: trustRungFromConfig({ enabled: true }) }).eligible).toBe(false);
+  });
+
+  // [claims: capabilities/auto-merge-gate#four-inputs-reported]
+  it('reports every failed input at once', () => {
+    const d = decide({ findingGone: { scannedHead: 'x', remaining: ['GHSA-1'] }, intentApproved: { claims: [], unapproved: [] }, lockfiles: [], trustRung: 'none' });
+    expect(d.failed.length).toBeGreaterThanOrEqual(4);
   });
 });

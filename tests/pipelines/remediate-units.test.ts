@@ -19,6 +19,9 @@ import { importPattern, selectTests, specsForFiles } from '../../src/pipelines/r
 import { ship } from '../../src/pipelines/remediate/ship.js';
 import type { RemediateDeps, SastIssue } from '../../src/pipelines/remediate/types.js';
 import type { TestCaseResult } from '../../src/core/test-results.js';
+import { formatApproved } from '../../src/core/approvals.js';
+import type { HistoryEntry } from '../../src/core/history.js';
+import { findingGoneFrom, intentApprovedFrom, lockfilesFromDiff, manifestsFromDiff } from '../../src/pipelines/remediate/gate-inputs.js';
 
 const adv = (over: Partial<Advisory> = {}): Advisory => ({
   id: 'GHSA-1', aliases: [], ecosystem: 'npm', package: 'lodash', installedVersion: '4.17.20', vulnerableRange: '<4.17.21',
@@ -284,5 +287,54 @@ describe('baseline, selection, ship', () => {
     expect(calls.flat()).not.toContain('merge');
     expect(res.prUrl).toBe('https://x/pr/9');
     expect(spawnSync('git', ['branch', '--list'], { cwd: remote, encoding: 'utf8' }).stdout).toContain('specguard/remediate/t');
+  });
+});
+
+describe('auto-merge gate inputs from a remediation run [auto-merge-gate]', () => {
+  const hash = (c: string) => c.repeat(64).slice(0, 64);
+  const entry = (over: Partial<HistoryEntry>): HistoryEntry => ({ id: 'e1', date: '2026-12-01', kind: 'approval', method: 'command', author: 'wes', affects: [], file: '/x', body: '', ...over });
+
+  // [claims: capabilities/auto-merge-gate#remediate-supplies-finding-gone]
+  it('supplies finding-gone from a complete re-detection and nothing when it did not run', () => {
+    const remaining = [adv({ id: 'GHSA-9' })];
+    expect(findingGoneFrom({ advisories: remaining, complete: true }, 'c0ffee')).toEqual({ scannedHead: 'c0ffee', remaining: ['GHSA-9'] });
+    expect(findingGoneFrom({ advisories: [], complete: true }, 'c0ffee')).toEqual({ scannedHead: 'c0ffee', remaining: [] });
+    expect(findingGoneFrom({ advisories: [], complete: false }, 'c0ffee')).toBeUndefined();
+    expect(findingGoneFrom(undefined, 'c0ffee')).toBeUndefined();
+  });
+
+  // [claims: capabilities/auto-merge-gate#remediate-supplies-intent]
+  it('counts a claim approved only at its current hash by a kind: approval entry', () => {
+    const a = 'capabilities/a#one';
+    const b = 'capabilities/a#two';
+    const hashes: Record<string, string> = { [a]: hash('a'), [b]: hash('b') };
+    const currentHash = (ref: string) => hashes[ref];
+    const approval = entry({ approves: [formatApproved(a, hash('a')), formatApproved(b, hash('c'))] });
+    expect(intentApprovedFrom([a, b], currentHash, [approval])).toEqual({ claims: [a, b], unapproved: [b] }); // b was reworded since
+    // an agent's own history entry never approves anything
+    const agent = entry({ kind: 'prompt', method: undefined, approves: [formatApproved(b, hash('b'))] });
+    expect(intentApprovedFrom([a, b], currentHash, [approval, agent]).unapproved).toEqual([b]);
+    expect(intentApprovedFrom([a], currentHash, [approval])).toEqual({ claims: [a], unapproved: [] });
+    expect(intentApprovedFrom([], currentHash, [approval])).toEqual({ claims: [], unapproved: [] });
+    expect(intentApprovedFrom(['capabilities/gone#x'], currentHash, [approval]).unapproved).toEqual(['capabilities/gone#x']);
+  });
+
+  // [claims: capabilities/auto-merge-gate#remediate-supplies-lockfiles]
+  it('reads lockfile and manifest text before and after the shipped commit', () => {
+    const { dir, git } = repo();
+    writeFileSync(path.join(dir, 'package-lock.json'), '{"before":1}\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'lock');
+    writeFileSync(path.join(dir, 'package-lock.json'), '{"after":2}\n');
+    writeFileSync(path.join(dir, 'package.json'), '{"x":1}\n');
+    git('commit', '-q', '-am', 'bump');
+    const commit = git('rev-parse', 'HEAD');
+    const files = ['package.json', 'package-lock.json'];
+    expect(lockfilesFromDiff(realGit, dir, commit, files)).toEqual([{ file: 'package-lock.json', before: '{"before":1}\n', after: '{"after":2}\n' }]);
+    expect(manifestsFromDiff(realGit, dir, commit, files)).toEqual([{ file: 'package.json', before: '{}\n', after: '{"x":1}\n' }]);
+    // a changed file whose text cannot be read supplies nothing, so the gate refuses
+    expect(lockfilesFromDiff(realGit, dir, commit, [...files, 'go.sum'])).toBeUndefined();
+    // a JVM manifest has no lockfile here, so the input is absent
+    expect(lockfilesFromDiff(realGit, dir, commit, ['pom.xml'])).toBeUndefined();
   });
 });
