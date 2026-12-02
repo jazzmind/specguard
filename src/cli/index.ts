@@ -726,9 +726,10 @@ specCmd
   .option('--yes', 'write the specs without stopping at the capability map for review')
   .option('--from-map', 'continue from .specguard/spec-map.json (edit it first if needed)')
   .option('--force', 'overwrite specs that already exist')
+  .option('--restart', 'start again instead of continuing an interrupted run (cached summaries are still used)')
   .option('--guidance <text>', 'steer the clustering, for example the capability names to use')
   .option('--history <ids...>', 'ids of specs/history entries to link from every generated spec')
-  .action(async (opts: { yes?: boolean; fromMap?: boolean; force?: boolean; history?: string[]; guidance?: string }, cmd: Command) => {
+  .action(async (opts: { yes?: boolean; fromMap?: boolean; force?: boolean; restart?: boolean; history?: string[]; guidance?: string }, cmd: Command) => {
     await specDraftCommand(withGlobals(cmd, opts));
   });
 

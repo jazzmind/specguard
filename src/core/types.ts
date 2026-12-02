@@ -476,6 +476,11 @@ export interface GranularityConfig {
   target?: [number, number];
   /** `spec graph` validation warns above this many capability specs. Default 20. */
   maxCapabilities?: number;
+  /**
+   * `spec draft` clusters in two levels (by area, then merged) above this many source files, and the capability count
+   * grows with the repository. Default 400.
+   */
+  levelThreshold?: number;
 }
 
 /** LLM provider configuration. */

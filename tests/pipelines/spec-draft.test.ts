@@ -223,7 +223,7 @@ describe('spec index [spec-index]', () => {
 
 // --- spec draft at scale ---------------------------------------------------------------------------------------------
 
-const fn = (name: string, fill = 195): string => `export function ${name}(x: number): number {\n${'  // filler line of padding text\n'.repeat(fill)}  return x;\n}\n\n`;
+const fn = (name: string, fill = 205): string => `export function ${name}(x: number): number {\n${'  // filler line of padding text\n'.repeat(fill)}  return x;\n}\n\n`;
 const bigFile = (): string => ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta'].map((n) => fn(n)).join('');
 
 /** A repository with nothing in it but its config. */
@@ -286,7 +286,7 @@ describe('spec draft at scale [scale]', () => {
     expect(line.length).toBeLessThanOrEqual('src/big/engine.ts — '.length + 240);
 
     stand.calls.length = 0;
-    writeFileSync(path.join(repo.dir, 'src/big/engine.ts'), bigFile().replace(fn('gamma'), fn('gamma', 196)));
+    writeFileSync(path.join(repo.dir, 'src/big/engine.ts'), bigFile().replace(fn('gamma'), fn('gamma', 206)));
     await runSpecDraft(config, { yes: true });
     expect(stand.prompts('summarize').filter((p) => p.includes('--- SOURCE START ---'))).toHaveLength(1);
     expect(stand.prompts('summarize').filter((p) => !p.includes('--- SOURCE START ---'))).toHaveLength(1);

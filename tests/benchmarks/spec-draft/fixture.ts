@@ -1,5 +1,5 @@
 /**
- * Generates the benchmark repository for `spec draft`: 600 source files in 24 directories, every name invented,
+ * Generates the benchmark repository for `spec draft`: 612 source files in 18 directories, every name invented,
  * each file declaring HTTP routes, and one long file (over the 12,000-character per-file cap) per directory.
  * It writes to a directory the caller owns (a temporary one) and returns the endpoints it declared.
  */
@@ -7,8 +7,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 export const AREAS = ['orchard', 'lantern', 'quarry', 'harbor', 'meadow', 'ember'] as const;
-export const FEATURES = ['pears', 'plums', 'cider', 'trellis'] as const;
-export const FILES_PER_DIRECTORY = 25;
+export const FEATURES = ['pears', 'plums', 'cider'] as const;
+export const FILES_PER_DIRECTORY = 34;
 
 const METHODS = ['get', 'post', 'put', 'delete'] as const;
 

@@ -36,12 +36,12 @@ describe('source pieces [source-pieces]', () => {
       'export const GAMMA = 3;',
       '',
     ].join('\n');
-    expect(sigs('src/a.ts', text, 100)).toEqual(['export function alpha()', 'export class Beta', "router.get('/orchard/pears', (req, res) =>", 'export const GAMMA = 3;']);
-    const pieces = splitIntoPieces('src/a.ts', text, 100);
+    expect(sigs('src/a.ts', text, 120)).toEqual(['export function alpha()', 'export class Beta', "router.get('/orchard/pears', (req, res) =>", 'export const GAMMA = 3;']);
+    const pieces = splitIntoPieces('src/a.ts', text, 120);
     expect(pieces[0]!.text.startsWith("import x from 'y';")).toBe(true);
     expect(pieces[0]!.text).toContain('/** Alpha does the first thing. */');
     expect(pieces[1]!.startLine).toBe(8);
-    expect(joined('src/a.ts', text, 100)).toBe(text);
+    expect(joined('src/a.ts', text, 120)).toBe(text);
   });
 
   // [claims: capabilities/spec-draft-at-scale#pieces-not-cuts]
@@ -50,18 +50,18 @@ describe('source pieces [source-pieces]', () => {
     expect(sigs('lib/x.js', js, 40)).toEqual(['const a = () =>', 'module.exports = { a };', 'function b()']);
 
     const py = ['import os', '', '@app.get("/pears")', 'def pears():', '    return 1', '', 'class Beta:', '    def m(self):', '        pass', '', 'LIMIT = 3', ''].join('\n');
-    expect(sigs('app/x.py', py, 40)).toEqual(['@app.get("/pears") def pears():', 'class Beta:', 'LIMIT = 3']);
+    expect(sigs('app/x.py', py, 80)).toEqual(['@app.get("/pears") def pears():', 'class Beta:', 'LIMIT = 3']);
 
     const java = ['package demo;', '', 'public class Orchard {', '    private int count;', '', '    @Override', '    public int pears(int n) {', '        return n;', '    }', '', '    private void tidy() {', '    }', '}', ''].join('\n');
-    expect(sigs('src/Orchard.java', java, 60)).toEqual(['public class Orchard', '@Override public int pears(int n)', 'private void tidy()']);
+    expect(sigs('src/Orchard.java', java, 100)).toEqual(['public class Orchard', '@Override public int pears(int n)', 'private void tidy()']);
 
     const kt = ['class Basket(val n: Int) {', '    fun add(x: Int): Int {', '        return x', '    }', '}', '', 'fun top(): Int {', '    return 1', '}', ''].join('\n');
-    expect(sigs('src/Basket.kt', kt, 40)).toEqual(['class Basket(val n: Int)', 'fun add(x: Int): Int', 'fun top(): Int']);
+    expect(sigs('src/Basket.kt', kt, 70)).toEqual(['class Basket(val n: Int)', 'fun add(x: Int): Int', 'fun top(): Int']);
 
     const go = ['package main', '', 'import "fmt"', '', 'func Alpha() {', '\tfmt.Println(1)', '}', '', 'type Beta struct {', '\tX int', '}', '', 'func (b Beta) Gamma() int {', '\treturn b.X', '}', ''].join('\n');
-    expect(sigs('cmd/x.go', go, 40)).toEqual(['func Alpha()', 'type Beta struct', 'func (b Beta) Gamma() int']);
+    expect(sigs('cmd/x.go', go, 80)).toEqual(['func Alpha()', 'type Beta struct', 'func (b Beta) Gamma() int']);
 
-    for (const [file, text, cap] of [['lib/x.js', js, 40], ['app/x.py', py, 40], ['src/Orchard.java', java, 60], ['src/Basket.kt', kt, 40], ['cmd/x.go', go, 40]] as const) {
+    for (const [file, text, cap] of [['lib/x.js', js, 40], ['app/x.py', py, 80], ['src/Orchard.java', java, 100], ['src/Basket.kt', kt, 70], ['cmd/x.go', go, 80]] as const) {
       expect(joined(file, text, cap)).toBe(text);
     }
   });

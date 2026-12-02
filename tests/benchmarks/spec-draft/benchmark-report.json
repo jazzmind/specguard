@@ -1,0 +1,16 @@
+{
+  "fixture": {
+    "sourceFiles": 612,
+    "filesOverCap": 18,
+    "endpoints": 990
+  },
+  "mappedEndpoints": 790,
+  "mappedShare": 0.798,
+  "capabilities": 18,
+  "modelCalls": {
+    "cluster": 7,
+    "spec-draft": 18,
+    "summarize": 810
+  },
+  "costUsd": 8.35
+}

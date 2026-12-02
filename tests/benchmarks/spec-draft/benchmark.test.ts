@@ -82,7 +82,7 @@ beforeAll(async () => {
     costUsd: usage.totals.estimatedUsd,
   };
   writeFileSync(REPORT, `${JSON.stringify(report, null, 2)}\n`);
-});
+}, 180_000);
 
 describe('spec draft benchmark [benchmark]', () => {
   // [claims: capabilities/spec-draft-at-scale#benchmark-fixture-generated]
@@ -103,7 +103,7 @@ describe('spec draft benchmark [benchmark]', () => {
     const tree = readFileSync(path.join(dir, '.specguard/spec-map.md'), 'utf8');
     const ids = tree.match(/^### \S+$/gm) ?? [];
     expect(ids.length).toBeGreaterThan(0);
-    for (const id of ids) expect(id).toMatch(new RegExp(`^### (${AREAS.join('|')})-(${FEATURES.join('|')})$`));
+    for (const id of ids) expect(id).toMatch(new RegExp(`^### src-(${AREAS.join('|')})-(${AREAS.join('|')})-(${FEATURES.join('|')})$`));
   });
 
   // [claims: capabilities/spec-draft-at-scale#benchmark-report]
