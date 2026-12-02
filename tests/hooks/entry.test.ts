@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { HOOK_MESSAGE_MAX } from '../../src/hooks/decide.js';
 import { CHANGE_ID, claudePayload, editOf, hookRepo, readLog, runBundle, writeChange, writeRed } from '../helpers/hook-repo.js';
+import { ENTRY_CEILING_MS, LATENCY_MULTIPLE, expectWithinBaseline, judgeLatency, sampleAgainstBaseline } from '../helpers/timing.js';
 
 const ctxOf = (r: ReturnType<typeof runBundle>): string => String(r.json?.hookSpecificOutput.additionalContext ?? '');
 
@@ -189,14 +190,49 @@ describe('the hook entry, spawned as the plugin runs it [spec-first-changes]', (
     expect(runBundle(editOf(repo, 'src/shop/cart.ts')).json?.hookSpecificOutput.permissionDecision).toBe('deny');
   });
 
-  // [claims: capabilities/spec-first-changes#hook-speed]
-  it('answers well inside a second on a warm index', () => {
+  // [claims: capabilities/spec-first-changes#hook-speed, capabilities/spec-first-changes#hook-latency-baseline]
+  it('answers within a bounded multiple of bare node start-up on a warm index, with no model and no network', () => {
     const repo = hookRepo({ shop: 'enforce' });
     runBundle(editOf(repo, 'src/shop/cart.ts')); // builds and caches the index
-    const times: number[] = [];
-    for (let i = 0; i < 5; i += 1) times.push(runBundle(editOf(repo, 'src/shop/cart.ts')).ms);
-    times.sort((a, b) => a - b);
-    expect(times[2]!, `median ${times[2]} ms, all ${times.map((t) => Math.round(t)).join(', ')}`).toBeLessThan(1000);
+    const series = sampleAgainstBaseline(5, () => runBundle(editOf(repo, 'src/shop/cart.ts')).ms);
+    expect(series.hook).toHaveLength(5);
+    expect(series.baseline).toHaveLength(5);
+    expectWithinBaseline(series, { ceilingP50Ms: ENTRY_CEILING_MS });
+  });
+
+  // [claims: capabilities/spec-first-changes#hook-latency-baseline]
+  it('takes a baseline sample right after each hook sample, one for one', () => {
+    const order: string[] = [];
+    const series = sampleAgainstBaseline(3, () => { order.push('hook'); return 1; }, { baseline: () => { order.push('base'); return 2; } });
+    expect(order).toEqual(['hook', 'base', 'hook', 'base', 'hook', 'base']);
+    expect(series).toEqual({ hook: [1, 1, 1], baseline: [2, 2, 2] });
+  });
+
+  // [claims: capabilities/spec-first-changes#hook-latency-ratio, capabilities/spec-first-changes#hook-latency-helper-judgement]
+  it('judges stubbed timings: a slow hook fails, a hook within the multiple passes, a hook over the ceiling fails', () => {
+    expect(LATENCY_MULTIPLE).toBeLessThanOrEqual(4);
+    const baseline = [30, 32, 35, 38, 40];
+    expect(judgeLatency({ hook: baseline.map((b) => b + 300), baseline }, { ceilingP50Ms: ENTRY_CEILING_MS }).ok).toBe(false);
+    expect(judgeLatency({ hook: baseline.map((b) => b * 2), baseline }, { ceilingP50Ms: ENTRY_CEILING_MS }).ok).toBe(true);
+    const slow = [6000, 6100, 6200, 6300, 6400];
+    expect(judgeLatency({ hook: slow, baseline: slow.map((t) => t * 2) }, { ceilingP50Ms: ENTRY_CEILING_MS }).ok).toBe(false);
+  });
+
+  // [claims: capabilities/spec-first-changes#hook-latency-ratio]
+  it('judges the 95th percentile too when asked, against its own ceiling', () => {
+    const baseline = Array.from({ length: 30 }, () => 40);
+    const spiky = [...Array.from({ length: 27 }, () => 40), 400, 400, 400];
+    expect(judgeLatency({ hook: spiky, baseline }, { ceilingP50Ms: 2000 }).ok).toBe(true);
+    expect(judgeLatency({ hook: spiky, baseline }, { ceilingP50Ms: 2000, p95: { ceilingMs: 5000 } }).ok).toBe(false);
+    expect(judgeLatency({ hook: baseline, baseline }, { ceilingP50Ms: 2000, p95: { ceilingMs: 5000 } }).ok).toBe(true);
+  });
+
+  // [claims: capabilities/spec-first-changes#hook-latency-failure-message]
+  it('explains a failure with both series in whole milliseconds, medians, 95th percentiles, the multiple and the ceiling', () => {
+    const verdict = judgeLatency({ hook: [340.4, 350.6, 360, 370, 380], baseline: [30.2, 31, 32, 33, 34] }, { ceilingP50Ms: 5000 });
+    expect(verdict.ok).toBe(false);
+    for (const part of ['hook 340, 351, 360, 370, 380', 'baseline 30, 31, 32, 33, 34', 'median', 'p95', `${LATENCY_MULTIPLE}x`, '5000 ms']) expect(verdict.message).toContain(part);
+    expect(() => expectWithinBaseline({ hook: [340, 350, 360, 370, 380], baseline: [30, 31, 32, 33, 34] }, { ceilingP50Ms: 5000 })).toThrow(/baseline 30, 31, 32, 33, 34/);
   });
 
   // [claims: capabilities/spec-first-changes#hook-decision-log]
