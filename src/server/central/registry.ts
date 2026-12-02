@@ -16,7 +16,7 @@ import type { PlanStore } from '../../core/state/plan-store.js';
 import type { TraceModel } from '../../core/trace.js';
 import type { LlmConfig, SpecGuardConfig } from '../../core/types.js';
 import { UNRESOLVED, type RemediationPlan } from '../../core/remediation-schema.js';
-import { PROJECT_NAME, type Backend, type SnapshotRecord } from './backend.js';
+import { PROJECT_NAME, type Backend, type PutMeta, type SnapshotRecord } from './backend.js';
 import { localProject } from '../project.js';
 import type { ProjectInfo, ProjectRegistry, ProjectSource, PublishResult } from '../project.js';
 
@@ -32,7 +32,7 @@ export interface CentralRegistryOptions {
 
 export interface CentralRegistry extends ProjectRegistry {
   /** Accept a snapshot: store it, merge its plan into the project's plans, and make it the one shown. */
-  publish(snapshot: Snapshot): Promise<PublishResult>;
+  publish(snapshot: Snapshot, meta?: PutMeta): Promise<PublishResult>;
 }
 
 /** Write the snapshot's files out and describe them as a config the document code can read. */
@@ -131,8 +131,9 @@ export function centralRegistry(opts: CentralRegistryOptions): CentralRegistry {
       if (hit) fs.rmSync(path.join(workDir, name, hit.id), { recursive: true, force: true });
       return source;
     },
-    async publish(snapshot) {
-      const record = await backend.snapshots.put(snapshot);
+    latestOnBranch: (project, branch) => (PROJECT_NAME.test(project) ? backend.snapshots.latestOnBranch(project, branch) : Promise.resolve(undefined)),
+    async publish(snapshot, meta) {
+      const record = await backend.snapshots.put(snapshot, meta);
       if (snapshot.plans[0]) {
         const plans = backend.plans(snapshot.project);
         const incoming = snapshot.plans[0];

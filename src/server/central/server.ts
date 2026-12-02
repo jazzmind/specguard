@@ -220,7 +220,8 @@ export function createCentralListener(opts: CentralServerOptions): { listener: h
         if (tokens) return send(tokens.status, tokens.type, tokens.body, { 'Cache-Control': 'no-store' });
       }
 
-      const request: ApiRequest = { method, path: normalized, body, headers, identity: auth.identity };
+      const query = Object.fromEntries(new URL(req.url ?? '/', 'http://local').searchParams);
+      const request: ApiRequest = { method, path: normalized, query, body, headers, identity: auth.identity };
       const response = await api.handle(request);
       const extra: Record<string, string> = response.type.startsWith('text/html')
         ? HTML_SECURITY_HEADERS

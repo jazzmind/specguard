@@ -155,3 +155,37 @@ export function resolveRunner(
   }
   return NPX_RUNNER;
 }
+
+// ---------------------------------------------------------------------------
+// Where a gate or publish ran (recorded on a snapshot; never used to grant trust)
+// ---------------------------------------------------------------------------
+
+export const GATE_RUNNER_KINDS = ['github-actions', 'laptop', 'cloud-agent', 'command-node'] as const;
+export type GateRunnerKind = (typeof GATE_RUNNER_KINDS)[number];
+
+/** What a snapshot records about the machine that produced it: a self-declared kind and an optional plain host label. */
+export interface GateRunner {
+  kind: GateRunnerKind;
+  host?: string;
+}
+
+export type GateRunnerResolution = { ok: true; runner: GateRunner } | { ok: false; error: string };
+
+/** A host label is a name, not a place to put anything else: letters, digits, dots, dashes and underscores. */
+const HOST_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/**
+ * The runner kind: `--runner`, else `SPECGUARD_RUNNER`, else `github-actions` when `GITHUB_ACTIONS=true`, else `laptop`.
+ * An unknown value is an error so nothing is written under a kind no one meant. The optional host label comes from
+ * `SPECGUARD_RUNNER_HOST`.
+ */
+export function resolveGateRunner(flag: string | undefined, env: NodeJS.ProcessEnv = process.env): GateRunnerResolution {
+  const declared = flag?.trim() || env.SPECGUARD_RUNNER?.trim();
+  const kind = declared || (env.GITHUB_ACTIONS === 'true' ? 'github-actions' : 'laptop');
+  if (!(GATE_RUNNER_KINDS as readonly string[]).includes(kind)) {
+    return { ok: false, error: `unknown runner kind "${kind}": use one of ${GATE_RUNNER_KINDS.join(', ')}` };
+  }
+  const host = env.SPECGUARD_RUNNER_HOST?.trim();
+  if (host && !HOST_LABEL.test(host)) return { ok: false, error: 'SPECGUARD_RUNNER_HOST must be a plain host name (letters, digits, dots, dashes, underscores)' };
+  return { ok: true, runner: { kind: kind as GateRunnerKind, ...(host ? { host } : {}) } };
+}

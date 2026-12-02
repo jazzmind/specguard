@@ -22,6 +22,11 @@ export interface SarifLog {
   }>;
 }
 
+/** The SARIF file as written: the CLI's `security scan --sarif` and the team server's sarif route both use it, so their bytes match. */
+export function sarifText(plan: RemediationPlan): string {
+  return `${JSON.stringify(planToSarif(plan), null, 2)}\n`;
+}
+
 /**
  * Convert the unresolved items of a plan. Items already fixed, verified or marked won't-fix are left out, so a
  * resolved finding closes its alert on the next upload.

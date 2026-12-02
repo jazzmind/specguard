@@ -16,7 +16,7 @@ import { filePlanStore } from '../../core/state/plan-store.js';
 import { snapshotDigest, type Snapshot } from '../../core/snapshot.js';
 import type { RunManifest } from '../../core/publish-contract.js';
 import { writeFile } from '../../core/writer.js';
-import { PROJECT_NAME, WORKSPACE_NAME, EvidenceError, gcPlan, manifestBlobs, newestFirst, runListingOf, type AuditEntry, type Backend, type BlobState, type EvidenceStore, type StoredRun, type WorkspaceDef, type WorkspaceStore, type SnapshotRecord, type SnapshotStore, type TokenRecord, type TokenStore, type UsageRow } from './backend.js';
+import { PROJECT_NAME, WORKSPACE_NAME, EvidenceError, arrivalKey, gcPlan, manifestBlobs, newestFirst, nextReceivedAt, runListingOf, type AuditEntry, type Backend, type BlobState, type EvidenceStore, type PutMeta, type StoredRun, type WorkspaceDef, type WorkspaceStore, type SnapshotRecord, type SnapshotStore, type TokenRecord, type TokenStore, type UsageRow } from './backend.js';
 
 const DEFAULT_BRANCHES = ['main', 'master'];
 
@@ -220,23 +220,38 @@ export function fileBackend(dir: string): Backend {
   };
 
   const snapshots: SnapshotStore = {
-    async put(snapshot: Snapshot) {
+    async put(snapshot: Snapshot, meta?: PutMeta) {
       const text = JSON.stringify(snapshot);
       const id = `${snapshot.createdAt.replace(/[^0-9]/g, '').slice(0, 17)}-${randomBytes(3).toString('hex')}`;
-      const record: SnapshotRecord = {
-        id,
-        project: snapshot.project,
-        ...(snapshot.branch ? { branch: snapshot.branch } : {}),
-        ...(snapshot.commit ? { commit: snapshot.commit } : {}),
-        createdAt: snapshot.createdAt,
-        origin: snapshot.origin,
-        bytes: Buffer.byteLength(text),
-        digest: snapshotDigest(snapshot),
-      };
       const d = snapshotDir(snapshot.project);
-      await writeFile(path.join(d, `${id}.json`), text);
-      await writeFile(path.join(d, `${id}.meta.json`), JSON.stringify(record));
-      return record;
+      // Stamping and writing happen together, so two publishes cannot be stamped in the wrong order.
+      return serially(d, async () => {
+        const newest = records(snapshot.project).map((r) => r.receivedAt).filter((t): t is string => Boolean(t)).sort().at(-1);
+        const record: SnapshotRecord = {
+          id,
+          project: snapshot.project,
+          ...(snapshot.branch ? { branch: snapshot.branch } : {}),
+          ...(snapshot.commit ? { commit: snapshot.commit } : {}),
+          createdAt: snapshot.createdAt,
+          origin: snapshot.origin,
+          bytes: Buffer.byteLength(text),
+          digest: snapshotDigest(snapshot),
+          receivedAt: nextReceivedAt(newest),
+          ...(meta?.publishedBy ? { publishedBy: meta.publishedBy } : {}),
+        };
+        await writeFile(path.join(d, `${id}.json`), text);
+        await writeFile(path.join(d, `${id}.meta.json`), JSON.stringify(record));
+        return record;
+      });
+    },
+    async latestOnBranch(project, branch) {
+      const record = records(project)
+        .filter((r) => r.branch === branch)
+        .sort((a, b) => arrivalKey(a).localeCompare(arrivalKey(b)))
+        .at(-1);
+      if (!record) return undefined;
+      const snapshot = readJson<Snapshot | null>(path.join(snapshotDir(project), `${record.id}.json`), null);
+      return snapshot ? { record: record.digest ? record : { ...record, digest: snapshotDigest(snapshot) }, snapshot } : undefined;
     },
     async latest(project) {
       const all = records(project);

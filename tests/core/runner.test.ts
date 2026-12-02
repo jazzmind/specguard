@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { NPX_CLI, resolveRunner } from '../../src/core/runner.js';
+import { GATE_RUNNER_KINDS, NPX_CLI, resolveGateRunner, resolveRunner } from '../../src/core/runner.js';
 import { getProfile } from '../../src/core/language-profiles.js';
 import { scaffoldHarnessFiles } from '../../src/core/scaffold.js';
 
@@ -104,5 +104,29 @@ describe('scaffold wiring [no-silent-hook-rewrite]', () => {
     await scaffoldHarnessFiles({ cwd, profile: getProfile('typescript'), harness: 'claude', runner: 'npx' });
     const again = await scaffoldHarnessFiles({ cwd, profile: getProfile('typescript'), harness: 'claude', runner: 'npx' });
     expect(again.messages.join('\n')).not.toContain('differs');
+  });
+});
+
+describe('resolveGateRunner [gate-runner-kind]', () => {
+  // [claims: capabilities/gate-publish-anywhere#runner-kind-recorded]
+  it('takes the kind from the flag, else SPECGUARD_RUNNER, else github-actions under Actions, else laptop', () => {
+    expect(resolveGateRunner(undefined, {})).toEqual({ ok: true, runner: { kind: 'laptop' } });
+    expect(resolveGateRunner(undefined, { GITHUB_ACTIONS: 'true' })).toEqual({ ok: true, runner: { kind: 'github-actions' } });
+    expect(resolveGateRunner(undefined, { SPECGUARD_RUNNER: 'command-node', GITHUB_ACTIONS: 'true' })).toEqual({ ok: true, runner: { kind: 'command-node' } });
+    expect(resolveGateRunner('cloud-agent', { SPECGUARD_RUNNER: 'command-node' })).toEqual({ ok: true, runner: { kind: 'cloud-agent' } });
+  });
+
+  // [claims: capabilities/gate-publish-anywhere#runner-kind-recorded]
+  it('refuses an unknown kind, naming the allowed ones', () => {
+    const r = resolveGateRunner('mainframe', {});
+    expect(r.ok).toBe(false);
+    if (!r.ok) for (const k of GATE_RUNNER_KINDS) expect(r.error).toContain(k);
+    expect(resolveGateRunner(undefined, { SPECGUARD_RUNNER: 'nope' }).ok).toBe(false);
+  });
+
+  // [claims: capabilities/gate-publish-anywhere#runner-kind-recorded]
+  it('keeps a host label from SPECGUARD_RUNNER_HOST only when it is a plain label', () => {
+    expect(resolveGateRunner('command-node', { SPECGUARD_RUNNER_HOST: 'node-7.internal' })).toEqual({ ok: true, runner: { kind: 'command-node', host: 'node-7.internal' } });
+    expect(resolveGateRunner('command-node', { SPECGUARD_RUNNER_HOST: 'token=abc def' }).ok).toBe(false);
   });
 });

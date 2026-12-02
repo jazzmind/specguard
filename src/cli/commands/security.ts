@@ -2,7 +2,7 @@
  * `specguard security` — generate security tests / run SAST (Phase 5).
  */
 import path from 'node:path';
-import { planToSarif } from '../../core/sarif.js';
+import { sarifText } from '../../core/sarif.js';
 import { writeFile } from '../../core/writer.js';
 import { runSecurity } from '../../pipelines/security.js';
 import { planList, planSetStatus, planShow } from '../../pipelines/team.js';
@@ -41,7 +41,7 @@ export async function securityScanCommand(opts: GlobalOpts & { minSeverity?: str
   if (opts.sarif !== undefined && result.plan) {
     // Written even when the scan found something: that is when the upload matters.
     const file = path.resolve(config.rootDir ?? process.cwd(), typeof opts.sarif === 'string' ? opts.sarif : '.specguard/security/scan.sarif');
-    await writeFile(file, `${JSON.stringify(planToSarif(result.plan), null, 2)}\n`);
+    await writeFile(file, sarifText(result.plan));
     result.messages.push(`sarif: ${path.relative(config.rootDir ?? process.cwd(), file)}`);
   }
   outputResult(result, opts);

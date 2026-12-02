@@ -49,7 +49,7 @@ async function project(over: { server?: Record<string, unknown> | null; publish?
   const token = await ts.mint({ name: 'dev', role: 'maintainer', project: 'demo', owner: 'dev@acme.test' });
   if (over.token !== false) process.env.SPECGUARD_TOKEN = token;
   if (over.publish !== false) {
-    const res = await runPublish(await loadConfig(repo.dir), { push: true });
+    const res = await runPublish(await loadConfig(repo.dir), { push: true, branch: 'main' });
     expect(res.exitCode, res.messages.join('\n')).toBe(0);
   }
   return { config: await loadConfig(repo.dir), token };
@@ -61,7 +61,7 @@ describe('publish --push [publish-push]', () => {
   // [claims: capabilities/team-server#local-first-fallback]
   it('sends the snapshot to the server and the project appears there [push]', async () => {
     const { config } = await project({ publish: false });
-    const res = await runPublish(config, { push: true });
+    const res = await runPublish(config, { push: true, branch: 'main' });
     expect(res.exitCode).toBe(0);
     expect(res.messages.join('\n')).toContain('pushed to');
     const body = await (await fetch(`${ts!.base}/api/v1/projects`, { headers: { Authorization: `Bearer ${process.env.SPECGUARD_TOKEN}` } })).json();
@@ -72,13 +72,13 @@ describe('publish --push [publish-push]', () => {
   it('fails, and says why, when the token is wrong, the server is down, or no server is configured [push-failures]', async () => {
     const { config } = await project({ publish: false });
     process.env.SPECGUARD_TOKEN = 'sg_wrong';
-    const refused = await runPublish(config, { push: true });
+    const refused = await runPublish(config, { push: true, branch: 'main' });
     expect(refused.exitCode).toBe(1);
     expect(refused.messages.join('\n')).toMatch(/refused the snapshot \(401\)/);
-    const down = await runPublish(await loadConfig(makeV2Repo({ server: { url: 'http://127.0.0.1:1' } }).dir), { push: true });
+    const down = await runPublish(await loadConfig(makeV2Repo({ server: { url: 'http://127.0.0.1:1' } }).dir), { push: true, branch: 'main' });
     expect(down.exitCode).toBe(1);
     expect(down.messages.join('\n')).toContain('could not push');
-    const none = await runPublish(await loadConfig(makeV2Repo().dir), { push: true });
+    const none = await runPublish(await loadConfig(makeV2Repo().dir), { push: true, branch: 'main' });
     expect(none.exitCode).toBe(2);
     expect(none.messages.join('\n')).toContain('needs a server');
     // The snapshot file is still written, so CI can upload it and the server can fetch it.
@@ -99,7 +99,7 @@ describe('large uploads [publish-gzip]', () => {
       return original(url, init);
     }) as typeof fetch;
     try {
-      const res = await runPublish(await loadConfig(repo.dir), { push: true });
+      const res = await runPublish(await loadConfig(repo.dir), { push: true, branch: 'main' });
       expect(res.exitCode, res.messages.join('\n')).toBe(0);
     } finally {
       globalThis.fetch = original;
@@ -200,7 +200,7 @@ describe('check --team [team-check]', () => {
   it('shows CI\'s proofs set against this working tree\'s [lines]', async () => {
     await ingestVerdicts({ runId: 'ci', verdicts: [{ claim: 'capabilities/auth#login-valid-code', verdict: 'proven' }] }, (await (async () => { ts = await startTestServer(); repo = makeV2Repo({ server: { url: ts.base, project: 'demo', timeoutMs: 400 } }); return repo; })()).dir, { provenance: { origin: 'ci', branch: 'main' } });
     process.env.SPECGUARD_TOKEN = await ts!.mint({ name: 'dev', role: 'maintainer', project: 'demo', owner: 'dev@x' });
-    expect((await runPublish(await loadConfig(repo.dir), { push: true })).exitCode).toBe(0);
+    expect((await runPublish(await loadConfig(repo.dir), { push: true, branch: 'main' })).exitCode).toBe(0);
     // This working tree has not proven it: the ledger is gone.
     rmSync(path.join(repo.dir, '.specguard/proofs.json'));
     const lines = await teamLines(await loadConfig(repo.dir));

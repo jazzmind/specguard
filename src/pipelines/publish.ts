@@ -15,8 +15,10 @@ import { SpecGuardClient, ServerRequestError, serverTarget } from '../client/ind
 import { HASH_VERSION } from '../core/claim-hash.js';
 import { loadContractGraph } from '../core/contracts.js';
 import { ExitCode, RemediateExit } from '../core/exit-codes.js';
+import { SpecGuardError } from '../core/errors.js';
 import { detectProvenance } from '../core/provenance.js';
 import { createSecretRedactor } from '../core/redact.js';
+import { resolveGateRunner } from '../core/runner.js';
 import {
   PUBLISH_CHECK_SCHEMA,
   SERVER_FEATURES,
@@ -79,6 +81,10 @@ export interface PublishOpts {
   env?: NodeJS.ProcessEnv;
   /** Test hook for the retry backoff. */
   sleep?: (ms: number) => Promise<void>;
+  /** Branch to tag the snapshot with. Default: the checked-out branch (a detached HEAD has none, and `push` then needs this). */
+  branch?: string;
+  /** Kind of machine this runs on (`github-actions`, `laptop`, `cloud-agent`, `command-node`). Default: `SPECGUARD_RUNNER`, else from the environment. Recorded, never trusted. */
+  runner?: string;
 }
 
 const posix = (root: string, abs: string): string => path.relative(root, abs).split(path.sep).join('/');
@@ -101,7 +107,11 @@ function markdownUnder(dir: string): string[] {
 export async function buildSnapshot(config: SpecGuardConfig, opts: PublishOpts = {}): Promise<Snapshot> {
   const root = config.rootDir ?? process.cwd();
   const redact = createSecretRedactor();
-  const provenance = detectProvenance(root);
+  const env = opts.env ?? process.env;
+  const runner = resolveGateRunner(opts.runner, env);
+  if (!runner.ok) throw new SpecGuardError(runner.error, ExitCode.ValidationFailed);
+  const provenance = detectProvenance(root, env);
+  if (opts.branch) provenance.branch = opts.branch;
   // Outside CI the provenance has a branch but no commit; the check and the extension show it, so ask git.
   if (!provenance.commit) {
     try {
@@ -135,6 +145,7 @@ export async function buildSnapshot(config: SpecGuardConfig, opts: PublishOpts =
     engineVersion: cliVersion(),
     hashVersion: HASH_VERSION,
     origin: provenance.origin,
+    runner: { ...runner.runner },
     specsRoot: posix(root, specsDir) || 'specs',
     files,
     trace: model as unknown as Snapshot['trace'],
@@ -177,6 +188,13 @@ export async function runPublish(config: SpecGuardConfig, opts: PublishOpts = {}
       return result;
     }
   }
+  const runner = resolveGateRunner(opts.runner, opts.env ?? process.env);
+  if (!runner.ok) {
+    result.failed = 1;
+    result.exitCode = ExitCode.ValidationFailed;
+    result.messages.push(runner.error);
+    return result;
+  }
   const snapshot = await buildSnapshot(config, opts);
   const text = `${JSON.stringify(snapshot)}\n`;
 
@@ -197,6 +215,12 @@ export async function runPublish(config: SpecGuardConfig, opts: PublishOpts = {}
 
   const out = path.resolve(root, opts.out ?? DEFAULT_SNAPSHOT_FILE);
   await writeFile(out, text);
+  if ((opts.push || opts.server) && !snapshot.branch && (opts.env ?? process.env).GITHUB_ACTIONS !== 'true') {
+    result.failed = 1;
+    result.exitCode = ExitCode.ValidationFailed;
+    result.messages.push(`not pushed: HEAD is detached, so the snapshot has no branch; pass --branch <name> (the snapshot is written to ${path.relative(root, out) || out})`);
+    return result;
+  }
   if (opts.push || opts.server) {
     const target = serverTarget(config, { ...(opts.env ?? process.env), ...(opts.server ? { SPECGUARD_SERVER: opts.server } : {}), ...(opts.token ? { SPECGUARD_TOKEN: opts.token } : {}), SPECGUARD_PROJECT: snapshot.project });
     if (!target) {
@@ -449,6 +473,13 @@ export async function checkPublish(config: SpecGuardConfig, opts: PublishOpts = 
 /** `publish --check` as a pipeline result: `publish` holds the {@link PublishCheck}; exit 0 up to date, 9 needs a publish, 1 the check failed. */
 export async function runPublishCheck(config: SpecGuardConfig, opts: PublishOpts = {}): Promise<PipelineResult> {
   const result = emptyResult('publish');
+  const runner = resolveGateRunner(opts.runner, opts.env ?? process.env);
+  if (!runner.ok) {
+    result.failed = 1;
+    result.exitCode = ExitCode.ValidationFailed;
+    result.messages.push(runner.error);
+    return result;
+  }
   const check = await checkPublish(config, opts);
   result.publish = check;
   if (check.error) {

@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod/v4';
 
 import { RemediationPlanSchema } from './remediation-schema.js';
+import { GATE_RUNNER_KINDS } from './runner.js';
 import { SNAPSHOT_DIGEST_SECTIONS, type SnapshotDigest } from './publish-contract.js';
 
 export const SNAPSHOT_VERSION = 1;
@@ -62,6 +63,8 @@ export const SnapshotSchema = z
     engineVersion: z.string(),
     hashVersion: z.number().int(),
     origin: z.enum(['local', 'ci', 'server']),
+    /** What kind of machine produced it, as the publisher declared. Never certifies anything; absent on older snapshots. */
+    runner: z.looseObject({ kind: z.enum(GATE_RUNNER_KINDS), host: z.string().max(64).optional() }).optional(),
     /** Directory of the spec tree, relative to the repo root (for example `specs`). */
     specsRoot: z.string().regex(/^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/),
     /** Spec and history markdown, by repo-relative path. */

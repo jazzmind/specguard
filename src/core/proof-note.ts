@@ -352,7 +352,7 @@ export function expandNote(note: ProofNote): ProofLedger {
       exercised: row.exercised,
       counterexamples: row.counterexamples,
       ...(row.evidence !== undefined && { evidence: row.evidence }),
-      origin: 'ci',
+      origin: note.ci.event === 'local' ? 'local' : 'ci',
       ...(note.ci.repo !== undefined && { repo: note.ci.repo }),
       ...(note.ci.ref !== undefined && { branch: note.ci.ref }),
       ...(note.ci.actor !== undefined && { actor: note.ci.actor }),

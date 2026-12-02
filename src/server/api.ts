@@ -29,6 +29,7 @@ import { parseSnapshot } from '../core/snapshot.js';
 import { listPlugins } from '../pipelines/plugin-manage.js';
 import { rollupRepo, rollupWorkspace, type WorkspaceRollup } from '../core/workspace-rollup.js';
 import { PROJECT_NAME, WORKSPACE_NAME, type WorkspaceDef } from './central/backend.js';
+import { branchPlan, branchSarif } from './central/branch-routes.js';
 import { z } from 'zod';
 import { PlanStatusError, itemVersion, setItemStatus } from '../pipelines/security-plan.js';
 import { localRegistry, type ProjectRegistry, type ProjectSource } from './project.js';
@@ -62,6 +63,8 @@ export interface ApiRequest {
   method: string;
   /** Path without the query string. */
   path: string;
+  /** Query string parameters (one value each). */
+  query?: Record<string, string>;
   /** Request body, for writes. */
   body?: string;
   /** Lower-cased header names. */
@@ -260,7 +263,7 @@ export class Api {
     const parsed = parseSnapshot(req.body ?? '');
     if (!parsed.ok) return json(400, { error: parsed.error });
     if (parsed.snapshot.project !== name) return json(400, { error: `the snapshot is for project "${parsed.snapshot.project}", not "${name}"` });
-    const published = await this.registry.publish(parsed.snapshot);
+    const published = await this.registry.publish(parsed.snapshot, req.identity ? { publishedBy: req.identity.user } : undefined);
     this.opts.onAudit?.({ actor: req.identity?.user ?? 'unknown', action: 'snapshot.publish', project: name, detail: `${published.snapshotId}${published.commit ? ` at ${published.commit.slice(0, 8)}` : ''}` });
     return json(201, published);
   }
@@ -291,6 +294,8 @@ export class Api {
     if (parts[0] === 'audit' && parts.length === 1) return await this.audit(project);
     if (parts[0] === 'docs' && parts.length === 1) return await this.docList(project);
     if (parts[0] === 'docs' && parts.length === 3) return await this.doc(project, parts[1], parts[2], req);
+    if (parts[0] === 'security' && parts[1] === 'sarif' && parts.length === 2) return await branchSarif(this.registry, project, req.query?.branch);
+    if (parts[0] === 'security' && parts[1] === 'plans' && parts[2] === 'latest' && parts.length === 3 && req.query?.branch !== undefined) return await branchPlan(this.registry, project, req.query.branch);
     if (parts[0] === 'security' && parts[1] === 'plans') return await this.plans(project, parts[2]);
     if (parts[0] === 'plugins' && parts.length === 1) return await this.plugins(project);
     return notFound(`no route /${parts.join('/')}`);

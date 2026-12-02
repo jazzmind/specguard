@@ -595,7 +595,9 @@ program
   .option('--max-evidence-mb <n>', 'refuse, before uploading, when more than this many MB of evidence remain to be sent')
   .option('--skip-oversized', 'leave evidence files over the server\'s per-file cap out instead of failing')
   .option('--progress-json', 'print progress as NDJSON lines on stderr')
-  .action(async (opts: { out?: string; project?: string; push?: boolean; server?: string; token?: string; check?: boolean; evidence?: boolean | string; run?: string; maxEvidenceMb?: string; skipOversized?: boolean; progressJson?: boolean }, cmd: Command) => {
+  .option('--branch <name>', 'branch to tag the snapshot with (default: the checked-out branch; needed with --push from a detached HEAD)')
+  .option('--runner <kind>', 'where this ran: github-actions|laptop|cloud-agent|command-node (default: SPECGUARD_RUNNER, else from the environment); recorded, not trusted')
+  .action(async (opts: { out?: string; project?: string; push?: boolean; server?: string; token?: string; check?: boolean; evidence?: boolean | string; run?: string; maxEvidenceMb?: string; skipOversized?: boolean; progressJson?: boolean; branch?: string; runner?: string }, cmd: Command) => {
     await publishCommand(withGlobals(cmd, opts));
   });
 

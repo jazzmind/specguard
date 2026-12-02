@@ -61,7 +61,9 @@ export interface ProjectRegistry {
   create?(name: string): Promise<void>;
   get(name: string): Promise<ProjectSource | undefined>;
   /** Accept a snapshot for a project, creating the project on first publish. Only a writable registry has it. */
-  publish?(snapshot: Snapshot): Promise<PublishResult>;
+  publish?(snapshot: Snapshot, meta?: { publishedBy?: string }): Promise<PublishResult>;
+  /** The snapshot the server received last for one branch of a project (a team server keeps them; a working tree has none). */
+  latestOnBranch?(project: string, branch: string): Promise<{ record: import('./central/backend.js').SnapshotRecord; snapshot: Snapshot } | undefined>;
   /** Named sets of projects shown together. Only a server that keeps them has it. */
   workspaces?: import('./central/backend.js').WorkspaceStore;
 }

@@ -30,7 +30,8 @@ export function registerCiCommands(program: Command): void {
     .option('--no-push', 'write the proof note to the local notes ref only')
     .option('--no-comment', 'do not post or update the pull request comment')
     .option('--out <dir>', 'artifact directory (default .specguard/ci)')
-    .action(async (opts: { event?: string; dryRun?: boolean; full?: boolean; tests?: boolean; red?: boolean; push?: boolean; comment?: boolean; out?: string }, cmd: Command) => {
+    .option('--base <ref>', 'outside GitHub Actions: the ref to compare against (default: the merge base with the default branch)')
+    .action(async (opts: { event?: string; dryRun?: boolean; full?: boolean; tests?: boolean; red?: boolean; push?: boolean; comment?: boolean; out?: string; base?: string }, cmd: Command) => {
       const globals = globalsOf(cmd);
       const config = await loadCliConfig(globals);
       const ctx = ciContextFromEnv(process.env, opts.event ? path.resolve(opts.event) : undefined);
@@ -42,6 +43,7 @@ export function registerCiCommands(program: Command): void {
         noPush: opts.push === false,
         noComment: opts.comment === false,
         ...(opts.out ? { out: opts.out } : {}),
+        ...(opts.base ? { base: opts.base } : {}),
       });
       outputResult(result, globals);
     });
