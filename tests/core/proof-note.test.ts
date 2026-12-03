@@ -7,6 +7,7 @@ import {
   NOTE_SOFT_LIMIT,
   compactLedger,
   demoteToLocal,
+  importNote,
   expandNote,
   fitNote,
   mergeNotes,
@@ -509,6 +510,25 @@ describe('per-row origin [proof-store]', () => {
     const localFail = note({ createdAt: T1, ci: { provider: 'other', event: 'local' }, rows: [row({ claim: 'capabilities/x#a', verdict: 'error', runId: 'run-l', ingestedAt: T1 })] });
     const ciLatePass = note({ createdAt: T2, ci: { provider: 'github', event: 'push' }, rows: [row({ claim: 'capabilities/x#a', verdict: 'proven', runId: 'run-c', ingestedAt: T2 })] });
     for (const merged of [mergeNotes(localFail, ciLatePass), mergeNotes(ciLatePass, localFail)]) expect(merged.rows[0].verdict).toBe('error');
+  });
+
+  // [claims: capabilities/proof-store#note-import-demotes-unverified]
+  it('a tree-equal import under the CI header reads local for local-header, ci-labelled and pre-origin candidates, unless verified', () => {
+    const as = { commit: 'c'.repeat(40), tree: 'd'.repeat(40), parents: [], createdAt: T2, ci: { provider: 'github', event: 'push', repo: 'o/r' } };
+    const candidates = {
+      'local header, no origins': note({ ci: { provider: 'other', event: 'local' }, rows: [row({ claim: 'capabilities/x#a' })] }),
+      'local header, ci labels': note({ ci: { provider: 'other', event: 'local' }, rows: [row({ claim: 'capabilities/x#a', origin: 'ci' })] }),
+      'push header, ci labels': note({ ci: { provider: 'github', event: 'push' }, rows: [row({ claim: 'capabilities/x#a', origin: 'ci' })] }),
+      'pre-origin push note': note({ ci: { provider: 'github', event: 'push' }, rows: [row({ claim: 'capabilities/x#a' })] }),
+    };
+    for (const [name, cand] of Object.entries(candidates)) {
+      const imported = importNote(cand, as, false);
+      expect(imported.ci.event, name).toBe('push');
+      expect(imported.importedFrom, name).toEqual({ commit: cand.commit, reason: 'tree-equal' });
+      expect(originsOf(imported), name).toEqual({ 'capabilities/x#a': 'local' });
+    }
+    // a verified candidate keeps what a CI-header note says, but a local header still caps its rows after the swap only through its own header
+    expect(originsOf(importNote(candidates['push header, ci labels'], as, true))).toEqual({ 'capabilities/x#a': 'ci' });
   });
 
   // [claims: capabilities/proof-store#note-merge-keeps-row-origin]

@@ -307,6 +307,15 @@ const headerOrigin = (note: ProofNote): 'local' | 'ci' => (note.ci.event === 'lo
 const rowOriginIn = (row: NoteRow, note: ProofNote): 'local' | 'ci' => (note.ci.event === 'local' ? 'local' : (row.origin ?? 'ci'));
 
 /**
+ * The note CI publishes for a commit whose tree equals the tree of a candidate's commit. The header is CI's own, so the
+ * candidate's rows must not borrow it: unless the candidate passed its check-run verification, every row is local.
+ */
+export function importNote(candidate: ProofNote, as: Pick<ProofNote, 'commit' | 'tree' | 'parents' | 'createdAt' | 'ci'>, verified: boolean): ProofNote {
+  const source = verified ? candidate : demoteToLocal(candidate);
+  return { ...source, ...as, importedFrom: { commit: candidate.commit, reason: 'tree-equal' } };
+}
+
+/**
  * The note as CI sees a note it did not write and has not verified: every row is local evidence. CI vouches only for
  * rows from its own run and for notes whose check run it has verified.
  */
