@@ -138,22 +138,26 @@ export interface JobsRun {
   summary: TestSummary;
 }
 
-function normalize(report: TestRunReport, job: TestJob, root: string): TestCaseResult[] {
+/** Repo-relative, forward-slash test file paths: an absolute path under the job's directory (else the worktree root) is made relative; one outside both is left as is. */
+export function normalize(report: TestRunReport, job: TestJob, root: string): TestCaseResult[] {
   const prefix = path.relative(root, job.cwd).split(path.sep).join('/');
+  const real = (p: string): string => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return p;
+    }
+  };
+  const inside = (rel: string): boolean => rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
   return report.tests.map((t) => {
     // Reporters may emit absolute paths that contain the worktree directory; ids must be stable across worktrees.
-    let file = t.file;
-    if (path.isAbsolute(file)) {
-      const real = (p: string) => {
-        try {
-          return realpathSync(p);
-        } catch {
-          return p;
-        }
-      };
-      file = path.relative(real(job.cwd), real(file)).split(path.sep).join('/');
-    }
-    return { ...t, file: prefix ? `${prefix}/${file}` : file };
+    if (!path.isAbsolute(t.file)) return { ...t, file: prefix ? `${prefix}/${t.file}` : t.file };
+    const abs = real(t.file);
+    const fromJob = path.relative(real(job.cwd), abs);
+    if (inside(fromJob)) return { ...t, file: (prefix ? `${prefix}/${fromJob}` : fromJob).split(path.sep).join('/') };
+    const fromRoot = path.relative(real(root), abs);
+    if (inside(fromRoot)) return { ...t, file: fromRoot.split(path.sep).join('/') };
+    return t;
   });
 }
 

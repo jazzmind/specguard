@@ -50,7 +50,7 @@ import { codeFindingDelta, findingsFromDetection, scanCode, scanFindingOf } from
 import { existingWork, planDependencies, sastBranch } from './plan.js';
 import { findingIdsForKeys, linkKeysForRemediateItem, renderFindingLinksBlock, renderFindingTrailers } from './finding-links.js';
 import { renderPrBody } from './report.js';
-import { importingFiles, loadRegistryAt, selectTests, specsForFiles, type Selection } from './select-tests.js';
+import { importingFiles, loadRegistryAt, reverseImporters, selectTests, specsForFiles, type Selection } from './select-tests.js';
 import { armAutoMerge, ship } from './ship.js';
 import { autoMergeDecision } from '../../core/auto-merge-policy.js';
 import { installProject, projectEcosystems } from './steps.js';
@@ -397,7 +397,7 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
 
     // selection
     const projectDir = path.resolve(root, item.advisories[0]?.repo ?? '.');
-    const imports = item.changeType === 'dependency' ? await importingFiles(wt.dir, projectDir, item.candidate) : [];
+    const imports = item.changeType === 'dependency' ? await importingFiles(wt.dir, projectDir, item.candidate) : await reverseImporters(wt.dir, projectDir, item.issue!.path);
     const touched = item.changeType === 'dependency' ? imports : [item.issue!.path];
     const specKeys = specsForFiles(c.registry, touched);
     const selection: Selection = selectTests(c.baseline.tests, imports, specKeys);

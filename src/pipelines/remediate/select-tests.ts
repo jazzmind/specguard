@@ -62,6 +62,105 @@ export async function importingFiles(root: string, projectDir: string, c: Pick<C
   return hits.sort();
 }
 
+
+const MAX_SCAN_FILES = 2000;
+const MAX_HITS = 500;
+const JS_EXTS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts'];
+const JS_SWAP: Record<string, string[]> = { '.js': ['.ts', '.tsx'], '.jsx': ['.tsx'], '.mjs': ['.mts'], '.cjs': ['.cts'] };
+const JS_IMPORT = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)['"](\.{1,2}(?:\/[^'"\n]*)?)['"]/g;
+
+/** Files (absolute) a JS/TS file imports through a relative specifier, resolved against the scanned set. */
+function jsTargets(file: string, text: string, known: Set<string>): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(JS_IMPORT)) {
+    const base = path.resolve(path.dirname(file), m[1]);
+    const ext = path.extname(base);
+    const cands = [base];
+    if (JS_SWAP[ext]) cands.push(...JS_SWAP[ext].map((e) => base.slice(0, -ext.length) + e));
+    cands.push(...JS_EXTS.map((e) => base + e), ...JS_EXTS.map((e) => path.join(base, `index${e}`)));
+    const hit = cands.find((c) => known.has(c));
+    if (hit) out.push(hit);
+  }
+  return out;
+}
+
+function pyTargets(file: string, text: string, projectDir: string, known: Set<string>): string[] {
+  const out: string[] = [];
+  const add = (dir: string, mod: string, names: string[]): void => {
+    const parts = mod ? mod.split('.') : [];
+    const stems = [path.join(dir, ...parts)];
+    for (const n of names) stems.push(path.join(dir, ...parts, n));
+    for (const st of stems) for (const c of [`${st}.py`, path.join(st, '__init__.py')]) if (known.has(c)) out.push(c);
+  };
+  for (const m of text.matchAll(/^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+([^\n#]+)/gm)) {
+    const names = m[3].replace(/[()]/g, '').split(',').map((n) => n.trim().split(/\s+as\s+/)[0]).filter((n) => /^\w+$/.test(n));
+    if (m[1]) {
+      let dir = path.dirname(file);
+      for (let i = 1; i < m[1].length; i += 1) dir = path.dirname(dir);
+      add(dir, m[2], names);
+    } else {
+      for (const root of [projectDir, path.join(projectDir, 'src')]) add(root, m[2], names);
+    }
+  }
+  for (const m of text.matchAll(/^[ \t]*import[ \t]+([\w.]+(?:[ \t]*,[ \t]*[\w.]+)*)/gm)) {
+    for (const mod of m[1].split(',').map((x) => x.trim())) for (const root of [projectDir, path.join(projectDir, 'src')]) add(root, mod, []);
+  }
+  return out;
+}
+
+/**
+ * Source files (repo-relative to `root`) that import `changedFile` directly or through up to `maxDepth` hops of
+ * imports (JS/TS relative specifiers, Python modules), plus the `_test.go` files beside a changed Go file. The caller
+ * keeps only those that are test files present in the baseline results. Bounded: at most 2000 files are scanned and
+ * 500 returned. Anything else gives an empty list.
+ */
+export async function reverseImporters(root: string, projectDir: string, changedFile: string, opts: { maxDepth?: number } = {}): Promise<string[]> {
+  const target = path.resolve(root, changedFile);
+  const rel = (abs: string): string => path.relative(root, abs).split(path.sep).join('/');
+  if (target.endsWith('.go')) {
+    if (target.endsWith('_test.go')) return [];
+    const dir = path.dirname(target);
+    const files = await glob('*_test.go', { cwd: dir, absolute: true, ignore: IGNORE, onlyFiles: true }).catch(() => [] as string[]);
+    return files.map(rel).sort().slice(0, MAX_HITS);
+  }
+  const ext = path.extname(target);
+  const isJs = JS_EXTS.includes(ext) || ext === '.vue' || ext === '.svelte';
+  if (!isJs && ext !== '.py') return [];
+  const all = await glob(isJs ? ['**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}'] : ['**/*.py'], { cwd: projectDir, absolute: true, ignore: IGNORE, onlyFiles: true }).catch(() => [] as string[]);
+  const files = all.slice(0, MAX_SCAN_FILES);
+  const known = new Set(files);
+  const importers = new Map<string, string[]>(); // target -> files importing it
+  for (const f of files) {
+    let text: string;
+    try {
+      text = readFileSync(f, 'utf8');
+    } catch {
+      continue;
+    }
+    for (const t of new Set(isJs ? jsTargets(f, text, known) : pyTargets(f, text, projectDir, known))) {
+      if (t === f) continue;
+      const list = importers.get(t) ?? [];
+      list.push(f);
+      importers.set(t, list);
+    }
+  }
+  const seen = new Set<string>([target]);
+  let frontier = [target];
+  for (let depth = 0; depth < (opts.maxDepth ?? 3) && frontier.length; depth += 1) {
+    const next: string[] = [];
+    for (const t of frontier) {
+      for (const f of importers.get(t) ?? []) {
+        if (seen.has(f)) continue;
+        seen.add(f);
+        next.push(f);
+        if (seen.size > MAX_HITS) return [...seen].slice(1).map(rel).sort();
+      }
+    }
+    frontier = next;
+  }
+  return [...seen].slice(1).map(rel).sort();
+}
+
 /** Spec keys whose drift-registry file lists include any of `files`. */
 export function specsForFiles(registry: DriftRegistry, files: string[]): Set<string> {
   const set = new Set(files.map((f) => f.replace(/\\/g, '/')));
