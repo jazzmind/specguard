@@ -17,6 +17,8 @@
  */
 import { z } from 'zod/v4';
 
+import { FINDING_CLASSES } from './finding-taxonomy.js';
+
 export const SEVERITY_LEVELS = ['critical', 'high', 'moderate', 'low', 'info'] as const;
 export type PlanSeverity = (typeof SEVERITY_LEVELS)[number];
 
@@ -25,6 +27,12 @@ export const CHANGE_TYPES = ['code', 'spec', 'dependency', 'config'] as const;
 export const DETECTORS = ['advisory', 'semgrep', 'gitleaks', 'spec-review', 'plugin'] as const;
 export const ITEM_STATUSES = ['open', 'planned', 'in-progress', 'fixed', 'verified', 'wont-fix'] as const;
 export type ItemStatus = (typeof ITEM_STATUSES)[number];
+
+export const FindingCategorySchema = z.object({
+  class: z.enum(FINDING_CLASSES).describe('Weakness class.'),
+  cwe: z.array(z.string()).optional().describe('CWE ids, such as `CWE-89`.'),
+  owasp: z.array(z.string()).optional().describe('OWASP Top 10 ids, such as `A03:2021`.'),
+});
 
 export const FindingRefSchema = z.looseObject({
   id: z.string().describe('Stable id of the finding in its detector, such as an advisory id or a rule id plus location.'),
@@ -37,6 +45,7 @@ export const FindingRefSchema = z.looseObject({
   ecosystem: z.string().optional().describe('Package ecosystem, for a dependency finding.'),
   package: z.string().optional().describe('Package name, for a dependency finding.'),
   repo: z.string().optional().describe('Project directory relative to the config root. Empty or absent: the root.'),
+  category: FindingCategorySchema.optional().describe('Weakness class and CWE/OWASP ids. Metadata only: never part of the fingerprint.'),
 });
 
 export const StatusChangeSchema = z.looseObject({
@@ -64,6 +73,7 @@ export const PlanItemSchema = z.looseObject({
   }),
   status: z.enum(ITEM_STATUSES),
   statusHistory: z.array(StatusChangeSchema),
+  category: FindingCategorySchema.optional().describe('The highest-ranked class across the item\'s findings, with their CWE and OWASP ids. Never part of the fingerprint.'),
   externalRef: z.string().optional().describe('Id of this item in an external tracker.'),
   fingerprint: z.string().describe('Hash of the finding; equal fingerprints across scans are the same item.'),
 });

@@ -47,6 +47,7 @@ import { withLayerComment } from '../core/test-layers.js';
 import { claimsBlock } from './forward-generate.js';
 import { parseSpecContent, loadAllSpecs, extractSection } from '../core/spec-parser.js';
 import { llmGenerateText } from '../core/llm.js';
+import { normalizeCwe, normalizeOwasp } from '../core/finding-taxonomy.js';
 import { resolveProfile, type LanguageProfile } from '../core/language-profiles.js';
 import { runContainer } from '../adapters/docker.js';
 import { runNpmAudit } from '../adapters/npm-audit.js';
@@ -77,6 +78,10 @@ export interface SastFinding {
   message: string;
   /** Severity as reported by the tool, if known. */
   severity?: string;
+  /** CWE ids (`CWE-89`), from Semgrep rule metadata. */
+  cwe?: string[];
+  /** OWASP Top 10 ids (`A03:2021`), from Semgrep rule metadata. */
+  owasp?: string[];
   /** Tool that produced the finding: `semgrep`, `npm-audit`, `pip-audit`. */
   source?: string;
   /** Package name, for dependency findings. */
@@ -91,6 +96,30 @@ export interface SastFinding {
   fixVersions?: string[];
   /** Advisory titles and URLs. */
   via?: Array<{ title?: string; url?: string }>;
+}
+
+/** Normalize Semgrep's JSON output, including `extra.metadata.cwe` and `owasp` (a string or a list). */
+export function parseSemgrepResults(parsed: {
+  results?: Array<{
+    check_id?: string;
+    path?: string;
+    start?: { line?: number };
+    extra?: { message?: string; severity?: string; metadata?: { cwe?: string | string[]; owasp?: string | string[] } };
+  }>;
+}): SastFinding[] {
+  return (parsed.results ?? []).map((r) => {
+    const cwe = normalizeCwe(r.extra?.metadata?.cwe);
+    const owasp = normalizeOwasp(r.extra?.metadata?.owasp);
+    return {
+      ruleId: r.check_id ?? 'unknown',
+      path: r.path ?? '(unknown)',
+      line: r.start?.line,
+      message: r.extra?.message ?? '',
+      severity: r.extra?.severity,
+      ...(cwe.length ? { cwe } : {}),
+      ...(owasp.length ? { owasp } : {}),
+    };
+  });
 }
 
 /** Result of a SAST run. `ok` is false when the tool could not run at all. */
@@ -239,21 +268,7 @@ export const sast = {
         return { findings: [], ok: false };
       }
 
-      const parsed = JSON.parse(result.stdout) as {
-        results?: Array<{
-          check_id?: string;
-          path?: string;
-          start?: { line?: number };
-          extra?: { message?: string; severity?: string };
-        }>;
-      };
-      const findings: SastFinding[] = (parsed.results ?? []).map((r) => ({
-        ruleId: r.check_id ?? 'unknown',
-        path: r.path ?? '(unknown)',
-        line: r.start?.line,
-        message: r.extra?.message ?? '',
-        severity: r.extra?.severity,
-      }));
+      const findings = parseSemgrepResults(JSON.parse(result.stdout));
       return { findings, ok: true };
     } catch {
       return { findings: [], ok: false };

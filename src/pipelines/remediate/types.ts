@@ -84,6 +84,8 @@ export interface SastIssue {
   line?: number;
   message: string;
   severity: Severity;
+  cwe?: string[];
+  owasp?: string[];
 }
 export interface SecretIssue {
   kind: 'secret';
