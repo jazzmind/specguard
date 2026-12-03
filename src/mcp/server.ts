@@ -137,7 +137,7 @@ export async function registerPluginTools(server: McpServer, cwd: string = proce
     // A zod 3 schema (no `_zod`) cannot be registered next to zod 4 ones: say so rather than drop the tool silently.
     const old = typed ? Object.keys(typed).filter((k) => !isZod4(typed[k])) : [];
     if (old.length > 0) {
-      console.error(`[specguard-mcp] ${name} not registered: mcpParams ${old.join(', ')} ${old.length === 1 ? 'was' : 'were'} built with zod 3. SpecGuard uses zod 4; build plugin schemas with zod ^4.`);
+      console.error(`[specguard-mcp] ${name} not registered: mcpParams ${old.join(', ')} ${old.length === 1 ? 'is' : 'are'} not a zod 4 schema (a schema built with zod 3 is not accepted). SpecGuard uses zod 4; build plugin schemas with zod ^4.`);
       continue;
     }
     try {

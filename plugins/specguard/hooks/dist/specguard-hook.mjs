@@ -22231,6 +22231,130 @@ var init_zod = __esm({
   }
 });
 
+// src/core/safe-path.ts
+var init_safe_path = __esm({
+  "src/core/safe-path.ts"() {
+    "use strict";
+  }
+});
+
+// src/core/redact.ts
+function luhnValid(digits) {
+  let sum = 0;
+  let alt = false;
+  for (let i = digits.length - 1; i >= 0; i -= 1) {
+    let n = Number(digits[i]);
+    if (alt) {
+      n *= 2;
+      if (n > 9) n -= 9;
+    }
+    sum += n;
+    alt = !alt;
+  }
+  return digits.length >= 13 && sum % 10 === 0;
+}
+function createSecretRedactor() {
+  const masks = BUILTIN_MASKS.filter((m) => SECRET_MASKS.has(m.name));
+  return {
+    blankSelectors: [],
+    text(input2) {
+      let out = input2;
+      for (const mask of masks) out = out.replace(mask.regex, mask.replace);
+      return out;
+    }
+  };
+}
+var BUILTIN_MASKS, SECRET_MASKS;
+var init_redact = __esm({
+  "src/core/redact.ts"() {
+    "use strict";
+    init_safe_path();
+    BUILTIN_MASKS = [
+      { name: "jwt", regex: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, replace: "[TOKEN]" },
+      // A credential has a digit or `=` in it; "Basic requirements" and "Bearer tokenization" are prose.
+      { name: "bearer", regex: /\b(Bearer|Basic)\s+(?=[A-Za-z0-9._~+/=-]{10,})(?=[A-Za-z0-9._~+/=-]*[0-9=])[A-Za-z0-9._~+/=-]+/gi, replace: "$1 [TOKEN]" },
+      { name: "api-key", regex: /\b(?:sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9]{30,}|xox[abprs]-[A-Za-z0-9-]{10,})\b/g, replace: "[KEY]" },
+      { name: "private-key", regex: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, replace: "[PRIVATE KEY]" },
+      {
+        name: "credential",
+        // `password=hunter2`, `secret: "value"`. An unquoted value needs a digit, so `token: string` in a type is left alone.
+        regex: /\b(password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|token)(\s*[:=]\s*)(?:(["'])[^"'\n]{4,}\3|(?=[^\s"',;]*\d)[^\s"',;]{4,})/gi,
+        replace: "$1$2[SECRET]"
+      },
+      // The local part is bounded and must start at a boundary, so a long run with no `@` costs one pass, not one per start.
+      { name: "email", regex: /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,}/g, replace: "[EMAIL]" },
+      { name: "ssn", regex: /(?<![\d-])\d{3}[- ]\d{2}[- ]\d{4}(?![\d-])/g, replace: "[SSN]" },
+      {
+        name: "card",
+        regex: /(?<![\d-])\d(?:[ -]?\d){12,18}(?![\d-])/g,
+        replace: (m) => luhnValid(m.replace(/[ -]/g, "")) ? "[CARD]" : m
+      },
+      {
+        name: "phone",
+        // +country forms and NANP forms: (555) 123-4567, 555-123-4567, 555.123.4567, +1 555 123 4567
+        regex: /(?<![\w-])(?:\+\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}(?![\w-])|(?<![\w])\+\d{1,3}(?:[\s.-]?\d{2,4}){2,4}(?![\w])/g,
+        replace: "[PHONE]"
+      }
+    ];
+    SECRET_MASKS = /* @__PURE__ */ new Set(["jwt", "bearer", "api-key", "private-key", "credential"]);
+  }
+});
+
+// src/core/zod-format.ts
+function flatten(issue2, base = []) {
+  const path13 = [...base, ...issue2.path];
+  if (issue2.code === "invalid_key" || issue2.code === "invalid_element") {
+    const inner = issue2.issues.flatMap((i) => flatten(i));
+    if (inner.length > 0) return inner.map((i) => ({ path: [...path13, ...i.path], message: i.message, keyIssue: issue2.code === "invalid_key" }));
+  }
+  return [{ path: path13, message: issue2.message, keyIssue: false }];
+}
+function valueAt(input2, path13) {
+  let current = input2;
+  for (const part of path13) {
+    if (current === null || typeof current !== "object") return { found: false };
+    current = current[part];
+  }
+  return { found: current !== void 0, value: current };
+}
+function safeEcho(text, max = MAX_SHOWN) {
+  const clipped = text.length > max ? `${text.slice(0, max)}...` : text;
+  return redactor.text(clipped);
+}
+function show(value) {
+  if (value === null) return "null";
+  if (typeof value === "string") return `'${safeEcho(value)}'`;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return Array.isArray(value) ? "array" : typeof value;
+}
+function withoutProtoKey(schema2) {
+  return external_exports.custom((v) => !(typeof v === "object" && v !== null && Object.prototype.hasOwnProperty.call(v, "__proto__")), { message: "__proto__ is not allowed as a key" }).pipe(schema2);
+}
+function formatZodIssues(err, input2, root = "(root)") {
+  return err.issues.flatMap((issue2) => {
+    const code = issue2.code;
+    return flatten(issue2).map((flat) => {
+      let message = flat.message;
+      if (input2 !== void 0 && code === "invalid_value" && !flat.keyIssue) {
+        const at = valueAt(input2, flat.path);
+        if (at.found) message += `, received ${show(at.value)}`;
+      }
+      const where = flat.path.length > 0 ? flat.path.map(String).join(".") : root;
+      return safeEcho(`${where}: ${message}`, 300);
+    });
+  }).join("; ");
+}
+var MAX_SHOWN, redactor;
+var init_zod_format = __esm({
+  "src/core/zod-format.ts"() {
+    "use strict";
+    init_zod();
+    init_redact();
+    MAX_SHOWN = 60;
+    redactor = createSecretRedactor();
+  }
+});
+
 // node_modules/fdir/dist/index.mjs
 import { createRequire } from "module";
 import { basename, dirname, normalize, relative, resolve, sep } from "path";
@@ -23041,9 +23165,10 @@ var init_output_locations = __esm({
   "src/core/output-locations.ts"() {
     "use strict";
     init_zod();
+    init_zod_format();
     init_dist2();
     outputKinds = ["specs", "tests.unit", "tests.integration", "tests.e2e", "docs", "plans"];
-    schema = external_exports.object({ version: external_exports.literal(1), specPrefixes: external_exports.record(external_exports.string(), external_exports.string()).optional(), apps: external_exports.record(external_exports.string(), external_exports.partialRecord(external_exports.enum(outputKinds), external_exports.string().min(1))) });
+    schema = external_exports.object({ version: external_exports.literal(1), specPrefixes: external_exports.record(external_exports.string(), external_exports.string()).optional(), apps: external_exports.record(external_exports.string(), withoutProtoKey(external_exports.partialRecord(external_exports.enum(outputKinds), external_exports.string().min(1)))) });
     locationsFile = (root) => path.join(root, ".specguard/output-locations.json");
   }
 });
@@ -23230,45 +23355,6 @@ var init_coverage = __esm({
     init_fxp();
     COVERAGE_FORMATS = ["lcov", "jacoco", "cobertura", "go"];
     COVERAGE_MAX_BYTES = 10 * 1024 * 1024;
-  }
-});
-
-// src/core/zod-format.ts
-function flatten(issue2, base = []) {
-  const path13 = [...base, ...issue2.path];
-  if (issue2.code === "invalid_key" || issue2.code === "invalid_element") {
-    const inner = issue2.issues.flatMap((i) => flatten(i));
-    if (inner.length > 0) return inner.map((i) => ({ path: [...path13, ...i.path], message: i.message, keyIssue: issue2.code === "invalid_key" }));
-  }
-  return [{ path: path13, message: issue2.message, keyIssue: false }];
-}
-function valueAt(input2, path13) {
-  let current = input2;
-  for (const part of path13) {
-    if (current === null || typeof current !== "object") return { found: false };
-    current = current[part];
-  }
-  return { found: current !== void 0, value: current };
-}
-function formatZodIssues(err, input2, root = "(root)") {
-  return err.issues.flatMap((issue2) => {
-    const code = issue2.code;
-    return flatten(issue2).map((flat) => {
-      let message = flat.message;
-      if (input2 !== void 0 && code === "invalid_value" && !flat.keyIssue) {
-        const at = valueAt(input2, flat.path);
-        if (at.found) message += `, received ${show(at.value)}`;
-      }
-      const where = flat.path.length > 0 ? flat.path.map(String).join(".") : root;
-      return `${where}: ${message}`;
-    });
-  }).join("; ");
-}
-var show;
-var init_zod_format = __esm({
-  "src/core/zod-format.ts"() {
-    "use strict";
-    show = (value) => typeof value === "string" ? `'${value}'` : JSON.stringify(value);
   }
 });
 
@@ -24048,7 +24134,7 @@ async function loadConfig(cwd = process.cwd(), opts = {}) {
   configureLlm({ rootDir, llm: config2.llm });
   return config2;
 }
-var regexSource, testLayerMap, gitRefName, gitRemoteName, notesRefName, insidePath, appSourcesSchema, appSecuritySchema, appConfigSchema, runnersSchema, llmTargetSchema, llmObjectSchema, llmSchema, triggersSchema, healSchema, matrixSchema, authProfileSchema, validateSchema, pathsSchema, featureStateSchema, remediateSchema, granularitySchema, testStrengthSchema, ruleSeverity, testabilityRuleId, testabilitySchema, coverageSchema, mutationSchema, proofStoreSchema, changeSchema, enforceSchema, hooksSchema, approvalsSchema, unrequestedSchema, ciSchema, configSchema, CONFIG_REL2;
+var regexSource, testLayerKey, testLayerMap, gitRefName, gitRemoteName, notesRefName, insidePath, appSourcesSchema, appSecuritySchema, appConfigSchema, runnersSchema, llmTargetSchema, llmObjectSchema, llmSchema, triggersSchema, healSchema, matrixSchema, authProfileSchema, validateSchema, pathsSchema, featureStateSchema, remediateSchema, granularitySchema, testStrengthSchema, ruleSeverity, testabilityRuleId, testabilitySchema, coverageSchema, mutationSchema, proofStoreSchema, changeSchema, enforceSchema, hooksSchema, approvalsSchema, unrequestedSchema, ciSchema, configSchema, CONFIG_REL2;
 var init_config = __esm({
   "src/core/config.ts"() {
     "use strict";
@@ -24075,13 +24161,10 @@ var init_config = __esm({
       },
       { message: "not a valid regular expression" }
     );
-    testLayerMap = external_exports.record(external_exports.string(), external_exports.array(external_exports.string())).superRefine((map2, ctx) => {
-      for (const key of Object.keys(map2)) {
-        if (!TEST_LAYERS.includes(key)) {
-          ctx.addIssue({ code: "custom", path: [key], message: `Invalid test layer, expected one of ${TEST_LAYERS.map((l) => `'${l}'`).join(" | ")}, received '${key}'` });
-        }
-      }
+    testLayerKey = external_exports.string().refine((key) => TEST_LAYERS.includes(key), {
+      error: (issue2) => `Invalid test layer, expected one of ${TEST_LAYERS.map((l) => `'${l}'`).join(" | ")}, received '${safeEcho(String(issue2.input))}'`
     });
+    testLayerMap = withoutProtoKey(external_exports.record(testLayerKey, external_exports.array(external_exports.string())));
     gitRefName = external_exports.string().regex(/^[\w][\w./@^~{}:+-]*$/, { message: "not a usable git ref name" });
     gitRemoteName = external_exports.string().regex(/^[\w][\w.-]*$/, { message: "not a usable git remote name" });
     notesRefName = external_exports.string().regex(/^refs\/notes\/[\w][\w./-]*$/, { message: "a notes ref starts with refs/notes/" });
@@ -32426,20 +32509,20 @@ function posixRel(from, to) {
 function stripMd(rel) {
   return rel.toLowerCase().endsWith(".md") ? rel.slice(0, -3) : rel;
 }
-function isInside(dir, file2) {
+function isInside2(dir, file2) {
   const rel = path7.relative(dir, file2);
   return rel !== "" && !rel.startsWith("..") && !path7.isAbsolute(rel);
 }
 function canonicalSpecKey(config2, absFile, fallbackDir) {
-  const relocated = config2.apps.find((app) => app.specKeyPrefix !== void 0 && isInside(path7.resolve(rootOf(config2), app.specDir), absFile));
+  const relocated = config2.apps.find((app) => app.specKeyPrefix !== void 0 && isInside2(path7.resolve(rootOf(config2), app.specDir), absFile));
   if (relocated) return stripMd([relocated.specKeyPrefix, posixRel(path7.resolve(rootOf(config2), relocated.specDir), absFile)].filter(Boolean).join("/"));
   const top = specsRootDir(config2);
-  if (fs.existsSync(top) && isInside(top, absFile)) return stripMd(posixRel(top, absFile));
+  if (fs.existsSync(top) && isInside2(top, absFile)) return stripMd(posixRel(top, absFile));
   return stripMd(posixRel(fallbackDir ?? top, absFile));
 }
 function retiredSpecFile(config2, file2) {
   const root = rootOf(config2);
-  return config2.apps.some((app) => app.originalSpecDir && path7.resolve(root, app.specDir) !== path7.resolve(root, app.originalSpecDir) && isInside(path7.resolve(root, app.originalSpecDir), file2)) && !config2.apps.some((app) => isInside(path7.resolve(root, app.specDir), file2));
+  return config2.apps.some((app) => app.originalSpecDir && path7.resolve(root, app.specDir) !== path7.resolve(root, app.originalSpecDir) && isInside2(path7.resolve(root, app.originalSpecDir), file2)) && !config2.apps.some((app) => isInside2(path7.resolve(root, app.specDir), file2));
 }
 function loadCanonicalSpecs(config2, dir) {
   return loadAllSpecs(dir).filter((spec) => !retiredSpecFile(config2, spec.filePath)).map((spec) => ({
@@ -32457,7 +32540,7 @@ function appForSpecFile(config2, absFile) {
   let bestLen = -1;
   for (const app of config2.apps) {
     const dir = path7.resolve(root, app.specDir);
-    if (isInside(dir, absFile) && dir.length > bestLen) {
+    if (isInside2(dir, absFile) && dir.length > bestLen) {
       best = app;
       bestLen = dir.length;
     }

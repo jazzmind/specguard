@@ -28,7 +28,7 @@ import {
   type SpecGuardConfig,
 } from './types.js';
 import { COVERAGE_FORMATS } from './coverage.js';
-import { formatZodIssues } from './zod-format.js';
+import { formatZodIssues, safeEcho, withoutProtoKey } from './zod-format.js';
 import { ConfigNotFoundError, ConfigInvalidError } from './errors.js';
 import { readFile, fileExists } from './reader.js';
 import { configureLlm } from './llm-runtime.js';
@@ -54,14 +54,11 @@ const regexSource = z.string().refine(
   { message: 'not a valid regular expression' },
 );
 
-/** Test commands by layer. Keys are checked here, not by a keyed record, so a bad key names the layers it could be. */
-const testLayerMap = z.record(z.string(), z.array(z.string())).superRefine((map, ctx) => {
-  for (const key of Object.keys(map)) {
-    if (!(TEST_LAYERS as readonly string[]).includes(key)) {
-      ctx.addIssue({ code: 'custom', path: [key], message: `Invalid test layer, expected one of ${TEST_LAYERS.map((l) => `'${l}'`).join(' | ')}, received '${key}'` });
-    }
-  }
+/** A test layer name. A bad key is reported with the layers it could be, next to any other error in the block. */
+const testLayerKey = z.string().refine((key) => (TEST_LAYERS as readonly string[]).includes(key), {
+  error: (issue) => `Invalid test layer, expected one of ${TEST_LAYERS.map((l) => `'${l}'`).join(' | ')}, received '${safeEcho(String(issue.input))}'`,
 });
+const testLayerMap = withoutProtoKey(z.record(testLayerKey, z.array(z.string())));
 
 /** A git ref name or remote name that cannot be read as an option (same rule as `resolveBase`). */
 const gitRefName = z.string().regex(/^[\w][\w./@^~{}:+-]*$/, { message: 'not a usable git ref name' });

@@ -66,7 +66,7 @@ describe('plugin tools on MCP [mcp-plugin-tools]', () => {
       const handlers = await tools(makeRepo({}).dir);
       expect(handlers.has('specguard_legacy')).toBe(false);
       expect(handlers.has('specguard_typed')).toBe(true);
-      expect(log.mock.calls.map((c) => String(c[0])).join('\n')).toMatch(/specguard_legacy not registered: mcpParams limit was built with zod 3/);
+      expect(log.mock.calls.map((c) => String(c[0])).join('\n')).toMatch(/specguard_legacy not registered: mcpParams limit is not a zod 4 schema/);
     } finally {
       log.mockRestore();
     }
