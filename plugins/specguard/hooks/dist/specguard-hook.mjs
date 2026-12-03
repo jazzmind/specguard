@@ -23281,7 +23281,7 @@ var init_output_locations = __esm({
 });
 
 // src/core/reader.ts
-import { readFile as fsReadFile, access } from "node:fs/promises";
+import { readFile as fsReadFile, access, stat as fsFileStat } from "node:fs/promises";
 import path2 from "node:path";
 function validatePath(filePath) {
   if (typeof filePath !== "string") return;
