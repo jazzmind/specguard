@@ -6,6 +6,7 @@
 import { spawn } from 'node:child_process';
 
 import type { Advisory, Candidate } from '../advisory.js';
+import { withoutFixerSecrets } from '../fixer-trust.js';
 
 export type EcosystemId = 'npm' | 'pnpm' | 'yarn' | 'pip' | 'poetry' | 'uv' | 'go' | 'cargo' | 'maven' | 'gradle';
 
@@ -39,7 +40,7 @@ export const defaultRunner: CommandRunner = (cmd, args, opts) =>
     };
     let child;
     try {
-      child = spawn(cmd, args, { cwd: opts.cwd, env: { ...process.env, ...opts.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(cmd, args, { cwd: opts.cwd, env: { ...withoutFixerSecrets(process.env), ...opts.env }, stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (err) {
       done({ stdout, stderr: String(err), status: null, error: 'ENOENT' });
       return;

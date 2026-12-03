@@ -7289,6 +7289,22 @@ survive retain default work`.split(/\s+/);
   }
 });
 
+// src/core/fixer-trust.ts
+function noteFixerKeyNames(config2) {
+  noted.clear();
+  const n = config2.remediate?.claudeCode?.apiKeyEnv;
+  if (typeof n === "string" && ENV_NAME.test(n) && !ESSENTIAL.test(n)) noted.add(n);
+}
+var ENV_NAME, noted, ESSENTIAL;
+var init_fixer_trust = __esm({
+  "src/core/fixer-trust.ts"() {
+    "use strict";
+    ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
+    noted = /* @__PURE__ */ new Set();
+    ESSENTIAL = /^(PATH|HOME|USER|SHELL|TMPDIR|LANG|PWD|TERM|LOGNAME)$/;
+  }
+});
+
 // src/core/overlay.ts
 var overlay_exports = {};
 __export(overlay_exports, {
@@ -7711,6 +7727,7 @@ async function loadConfig(cwd = process.cwd(), opts = {}) {
     config2.plugins = config2.plugins.filter((e) => !off.has(typeof e === "string" ? e : e.name));
   }
   applyOutputLocations(config2);
+  noteFixerKeyNames(config2);
   configureLlm({ rootDir, llm: config2.llm });
   return config2;
 }
@@ -7728,6 +7745,7 @@ var init_config = __esm({
     init_llm_runtime();
     init_llm_provider_ids();
     init_testability();
+    init_fixer_trust();
     init_overlay();
     regexSource = external_exports.string().refine(
       (v) => {

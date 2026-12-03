@@ -12,7 +12,10 @@ import path from 'node:path';
 
 import type { Exec, ExecResult } from './types.js';
 
-export const realGit: Exec = (args, cwd) => spawn('git', args, cwd);
+/** Repository hooks and the fsmonitor program are repository-controlled code: remediation never runs them. */
+export const GIT_SAFE_CONFIG = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+
+export const realGit: Exec = (args, cwd) => spawn('git', [...GIT_SAFE_CONFIG, ...args], cwd);
 export const realGh: Exec = (args, cwd) => spawn('gh', args, cwd);
 
 function spawn(bin: string, args: string[], cwd: string): ExecResult {

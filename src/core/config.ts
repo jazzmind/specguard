@@ -33,6 +33,7 @@ import { readFile, fileExists } from './reader.js';
 import { configureLlm } from './llm-runtime.js';
 import { DEFAULT_KEY_ENV } from './llm-provider-ids.js';
 import { isTestabilityRuleId } from './testability.js';
+import { noteFixerKeyNames } from './fixer-trust.js';
 import { overlayMissHint, resolveConfigDirDetailed } from './overlay.js';
 
 // ---------------------------------------------------------------------------
@@ -655,6 +656,7 @@ export async function loadConfig(cwd: string = process.cwd(), opts: { env?: Node
     config.plugins = config.plugins.filter((e) => !off.has(typeof e === 'string' ? e : e.name));
   }
   applyOutputLocations(config);
+  noteFixerKeyNames(config);
   // The LLM layer is configured once per process from the config it was given.
   configureLlm({ rootDir, llm: config.llm });
   return config;
