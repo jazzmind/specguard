@@ -172,6 +172,7 @@ const DEFAULT_PIPELINE_TIERS: Record<string, LlmTier> = {
   history: 'fast',
   cluster: 'frontier',
   'spec-review': 'frontier',
+  'security-triage': 'fast',
 };
 
 /**

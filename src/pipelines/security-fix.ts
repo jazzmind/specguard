@@ -18,6 +18,7 @@ import { realGit } from './remediate/git.js';
 import { runRemediate, type RemediateResult } from './remediate/index.js';
 import type { Exec, ItemReport, RemediateDeps } from './remediate/types.js';
 import { planStoreFor, readPlan } from './security-plan.js';
+import { isTriagedFixable } from './security-triage.js';
 
 /**
  * Apply status moves to the plan as it is now on disk. `fix` runs for minutes; a tracker may
@@ -50,6 +51,8 @@ export interface SecurityFixOpts {
   planId?: string;
   /** Fix one item only. */
   item?: string;
+  /** Only items a model triaged as a fixable true positive (see `security triage`). */
+  triaged?: boolean;
   pr?: boolean;
   dryRun?: boolean;
   noLlm?: boolean;
@@ -140,7 +143,7 @@ export async function runSecurityFix(
   }
   const fromPlugin = (i: PlanItem): boolean => (i.findings[0] as { detector?: string } | undefined)?.detector === 'plugin';
   const fixable = (i: PlanItem): boolean => FIXABLE.includes(i.type) && !fromPlugin(i);
-  const selected = chosen.filter((i) => fixable(i) && (i.status === 'open' || i.status === 'planned'));
+  const selected = chosen.filter((i) => fixable(i) && (i.status === 'open' || i.status === 'planned') && (!opts.triaged || isTriagedFixable(i)));
   for (const i of chosen) {
     if (fixable(i)) continue;
     log(`[skip] ${i.id}: ${i.type === 'spec' ? 'a spec-level finding is fixed by changing the spec; then `security plan set-status`' : fromPlugin(i) ? 'found by a plugin detector, which reports but does not patch; fix it by hand, then `security plan set-status`' : 'a secret needs rotation by a person; it is reported, never patched'}`);

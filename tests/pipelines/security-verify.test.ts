@@ -14,7 +14,7 @@ const T = 300_000;
 const f = (ruleId: string, p: string, message = 'm', detector = 'semgrep') => ({ detector, ruleId, path: p, message });
 
 describe('finding diff', () => {
-  // [claims: capabilities/security-and-remediation#fix-verification-evidence]
+  // [claims: capabilities/security-and-remediation#fix-verification-evidence, capabilities/security-and-remediation#fix-rescan-delta]
   it('two identical hits, one removed: the target is gone, though the survivor shares its fingerprint', () => {
     const hit = f('js.rule', 'src/a.js');
     expect(targetGone(hit, [hit, hit], [hit])).toBe(true);

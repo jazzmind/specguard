@@ -62,6 +62,7 @@ SpecGuard finds security problems in your code, dependencies, secrets and specs.
 - Each item has a finding type (spec, code, dependency or secret) and a change type (code, spec, dependency or config). It also carries severity, capability and claim links, affected files, the claims that must stay proven, and an optional external reference.
 - View plans with `specguard security plan list` and `specguard security plan show`.
 - External systems update progress with `specguard security plan set-status`.
+- `specguard security triage [--plan <id>] [--item <id>] [--max N] [--min-severity <level>]` has a fast model judge each open code item from the rule, its weakness class and about 40 lines of surrounding source, and stores the verdict on the item as `triage` (true-positive, false-positive or uncertain, fixable, confidence, rationale). A fixable true positive moves from `open` to `planned`; everything else stays `open`. Triage never marks anything `wont-fix`: only a person does. Secret, dependency and spec items are skipped. With no model configured it changes nothing and exits 1. `security fix --triaged` then takes only the fixable true positives.
 - `specguard security fix [plan]` executes the dependency and code items of a plan through the same safe process as `remediate`. Use `--item <id>` to pick one item. It never patches spec or secret items.
 
 <a id="use-it-from-other-tools"></a>

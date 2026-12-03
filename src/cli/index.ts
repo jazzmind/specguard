@@ -36,6 +36,7 @@ import {
   securityPlanSetStatusCommand,
   securityPlanShowCommand,
   securityScanCommand,
+  securityTriageCommand,
 } from './commands/security.js';
 import { docsBuildCommand, docsCommand } from './commands/docs.js';
 import { commandTree, registerCommandTree } from '../core/guides.js';
@@ -397,10 +398,22 @@ securityCmd
   });
 
 securityCmd
+  .command('triage')
+  .description('have a fast model judge each open code finding (real flaw? fixable?); a fixable true positive becomes planned, everything else stays open. Never dismisses a finding')
+  .option('--plan <file>', 'plan id or file (default latest)')
+  .option('--item <id>', 'triage one item')
+  .option('--max <n>', 'triage at most n items, highest severity first')
+  .option('--min-severity <level>', 'lowest severity to triage: critical | high | moderate | low')
+  .action(async (opts: { plan?: string; item?: string; max?: string; minSeverity?: string }, cmd: Command) => {
+    await securityTriageCommand(withGlobals(cmd, opts));
+  });
+
+securityCmd
   .command('fix')
   .description('execute dependency and code items of a plan with the remediation executor (worktree, patch, re-run tests, behaviour verdict)')
   .argument('[plan]', 'plan id, or latest (default)')
   .option('--item <id>', 'fix one item')
+  .option('--triaged', 'only items a model triaged as a fixable true positive (run `security triage` first)')
   .option('--pr', 'push the branch and open a pull request')
   .option('--dry-run', 'plan and verify in a temporary worktree without leaving a branch')
   .option('--no-llm', 'skip the model-based breaking-change analysis')
@@ -411,7 +424,7 @@ securityCmd
   .action(
     async (
       plan: string | undefined,
-      opts: { item?: string; verify?: boolean; pr?: boolean; dryRun?: boolean; llm?: boolean; allowMajor?: boolean; ledger?: string; app?: string },
+      opts: { item?: string; verify?: boolean; triaged?: boolean; pr?: boolean; dryRun?: boolean; llm?: boolean; allowMajor?: boolean; ledger?: string; app?: string },
       cmd: Command,
     ) => {
       await securityFixCommand(withGlobals(cmd, { ...opts, planId: plan, noLlm: opts.llm === false }));
