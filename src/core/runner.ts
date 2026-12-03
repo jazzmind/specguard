@@ -172,7 +172,7 @@ export interface GateRunner {
 export type GateRunnerResolution = { ok: true; runner: GateRunner } | { ok: false; error: string };
 
 /** A host label is a name, not a place to put anything else: letters, digits, dots, dashes and underscores. */
-const HOST_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const HOST_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /**
  * The runner kind: `--runner`, else `SPECGUARD_RUNNER`, else `github-actions` when `GITHUB_ACTIONS=true`, else `laptop`.

@@ -7,7 +7,7 @@
  * Spec: specs/capabilities/spec-first-changes.md
  * Contract: signatures are frozen; the implementing slice fills in the bodies.
  */
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { shortHash, type Approval } from './approvals.js';
 import type { ChangedClaim } from './change-claims.js';

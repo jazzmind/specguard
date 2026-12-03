@@ -8,6 +8,7 @@
  *
  * Spec: specs/capabilities/security-and-remediation.md
  */
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
@@ -17,11 +18,14 @@ import {
   ITEM_STATUSES,
   UNRESOLVED,
   type ItemStatus,
+  type FindingRef,
   type PlanItem,
+  RemediationPlanSchema,
   type RemediationPlan,
 } from '../core/remediation-schema.js';
 import type { PipelineResult, SpecGuardConfig } from '../core/types.js';
 import { emptyResult } from '../core/types.js';
+import { diffFindings, findingKey, type DiffableFinding } from '../core/finding-diff.js';
 import { filePlanStore, listPlanFiles, readPlanFile, type PlanStore } from '../core/state/plan-store.js';
 import { writeHistory } from './history.js';
 
@@ -85,6 +89,7 @@ export function carryOver(previous: RemediationPlan | null, fresh: PlanItem[], n
       status: reopen ? 'open' : old.status,
       statusHistory: reopen ? [...old.statusHistory, { status: 'open', at: now, by: 'specguard', note: `detected again after it was marked ${old.status}` }] : old.statusHistory,
       externalRef: old.externalRef ?? item.externalRef,
+      ...(old.triage ? { triage: old.triage } : {}),
     });
   }
   for (const old of previous.items) {
@@ -217,7 +222,7 @@ export function describePlan(plan: RemediationPlan): PipelineResult {
   const result = emptyResult('security-plan');
   result.messages.push(`${plan.id}  ${plan.createdAt}${plan.previous ? `  (carried over from ${plan.previous})` : ''}`);
   for (const i of plan.items) {
-    result.messages.push(`  ${i.id}  [${i.severity}] [${i.status}] ${i.type}/${i.change}  ${i.title}${i.capability ? `  (${i.capability})` : ''}${i.unit ? `  [${i.unit}]` : ''}${i.externalRef ? `  ext:${i.externalRef}` : ''}`);
+    result.messages.push(`  ${i.id}  [${i.severity}] [${i.status}] ${i.type}/${i.change}${i.category ? `  <${i.category.class}${i.category.cwe?.length ? ` ${i.category.cwe.join(',')}` : ''}>` : ''}  ${i.title}${i.capability ? `  (${i.capability})` : ''}${i.unit ? `  [${i.unit}]` : ''}${i.externalRef ? `  ext:${i.externalRef}` : ''}`);
     result.items.push({ key: i.id, status: UNRESOLVED.includes(i.status) ? 'failed' : 'ok', message: i.title });
   }
   return result;
@@ -237,4 +242,105 @@ export function runPlanShow(config: SpecGuardConfig, planId: string): PipelineRe
     return result;
   }
   return describePlan(plan);
+}
+
+/** One finding (or several identical ones) in a plan diff. */
+export interface PlanDiffEntry {
+  detector: string;
+  ruleId?: string;
+  path?: string;
+  message: string;
+  /** How many identical findings (same detector, rule, path and message) this entry stands for. */
+  count: number;
+  category?: NonNullable<FindingRef['category']>;
+  /** Ids of the plan items that carry it (plan A's for removed and unchanged, plan B's for added). */
+  items: string[];
+}
+
+/** The stable machine format of `security plan diff --json` (under the `planDiff` key of the result). */
+export interface PlanDiffReport {
+  version: 1;
+  planA: string;
+  planB: string;
+  added: PlanDiffEntry[];
+  removed: PlanDiffEntry[];
+  unchanged: PlanDiffEntry[];
+  /** Totals of `count` over each list. */
+  counts: { added: number; removed: number; unchanged: number };
+}
+
+type PlanFinding = DiffableFinding & { message: string; category?: FindingRef['category']; itemId: string };
+
+const flatten = (plan: RemediationPlan): PlanFinding[] =>
+  plan.items.flatMap((item) => item.findings.map((f): PlanFinding => ({ detector: f.detector, ruleId: f.ruleId, path: f.file, message: f.message, ...(f.category ? { category: f.category } : {}), itemId: item.id })));
+
+/** Compare two plans' findings as multisets keyed by (detector, ruleId, path, message). Line numbers and fingerprints are ignored. */
+export function diffPlans(a: RemediationPlan, b: RemediationPlan): PlanDiffReport {
+  const fa = flatten(a);
+  const fb = flatten(b);
+  const diff = diffFindings(fa, fb);
+  const itemsOf = (list: PlanFinding[], key: string): string[] => [...new Set(list.filter((f) => findingKey(f) === key).map((f) => f.itemId))];
+  const entry = (list: PlanFinding[]) => (c: { key: string; finding: PlanFinding; count: number }): PlanDiffEntry => ({
+    detector: c.finding.detector,
+    ...(c.finding.ruleId ? { ruleId: c.finding.ruleId } : {}),
+    ...(c.finding.path ? { path: c.finding.path } : {}),
+    message: c.finding.message,
+    count: c.count,
+    ...(c.finding.category ? { category: c.finding.category } : {}),
+    items: itemsOf(list, c.key),
+  });
+  const added = diff.added.map(entry(fb));
+  const removed = diff.removed.map(entry(fa));
+  const unchanged = diff.unchanged.map(entry(fa));
+  const sum = (l: PlanDiffEntry[]): number => l.reduce((n, e) => n + e.count, 0);
+  return { version: 1, planA: a.id, planB: b.id, added, removed, unchanged, counts: { added: sum(added), removed: sum(removed), unchanged: sum(unchanged) } };
+}
+
+export function describePlanDiff(d: PlanDiffReport): string[] {
+  const line = (sign: string, e: PlanDiffEntry): string =>
+    `  ${sign} ${e.count > 1 ? `${e.count}x ` : ''}[${e.detector}] ${e.ruleId ?? '-'} ${e.path ?? '-'}  ${e.message}${e.category ? `  <${e.category.class}${e.category.cwe?.length ? ` ${e.category.cwe.join(',')}` : ''}>` : ''}`;
+  return [
+    `${d.planA} -> ${d.planB}: ${d.counts.added} added, ${d.counts.removed} removed, ${d.counts.unchanged} unchanged`,
+    ...(d.added.length ? ['added:', ...d.added.map((e) => line('+', e))] : []),
+    ...(d.removed.length ? ['removed:', ...d.removed.map((e) => line('-', e))] : []),
+    ...(d.unchanged.length ? ['unchanged:', ...d.unchanged.map((e) => line('=', e))] : []),
+  ];
+}
+
+/**
+ * A plan named by id, or by the path of an existing `.json` file (absolute, or relative to the working directory),
+ * validated against the plan schema. `error` says why a file could not be used; `plan` is null for an unknown id.
+ */
+export function loadPlanRef(config: SpecGuardConfig, ref: string): { plan: RemediationPlan | null; error?: string } {
+  const looksLikeFile = /\.json$/i.test(ref) && existsSync(path.resolve(ref)) && statSync(path.resolve(ref)).isFile();
+  if (!looksLikeFile) return { plan: readPlan(config, ref) };
+  let json: unknown;
+  try {
+    json = JSON.parse(readFileSync(path.resolve(ref), 'utf8'));
+  } catch (err) {
+    return { plan: null, error: `${ref} is not valid JSON: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  const parsed = RemediationPlanSchema.safeParse(json);
+  if (!parsed.success) return { plan: null, error: `${ref} is not a remediation plan: ${parsed.error.issues.slice(0, 3).map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}` };
+  return { plan: parsed.data };
+}
+
+export function runPlanDiff(config: SpecGuardConfig, planA: string, planB: string): PipelineResult {
+  const result = emptyResult('security-plan');
+  const ra = loadPlanRef(config, planA);
+  const rb = loadPlanRef(config, planB);
+  const a = ra.plan;
+  const b = rb.plan;
+  if (!a || !b) {
+    const bad = [!a ? { ref: planA, r: ra } : undefined, !b ? { ref: planB, r: rb } : undefined].filter((x): x is { ref: string; r: typeof ra } => x !== undefined);
+    result.failed = bad.length;
+    result.exitCode = ExitCode.InternalError;
+    result.messages.push(...bad.map((x) => x.r.error ?? `no plan "${x.ref}"`));
+    return result;
+  }
+  const d = diffPlans(a, b);
+  result.planDiff = d;
+  result.messages.push(...describePlanDiff(d));
+  // A diff is a report, not a gate: it exits 0 whatever it finds.
+  return result;
 }

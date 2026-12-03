@@ -41,6 +41,8 @@ history:
   - 2026-10-26-edit-guard-reads-the-red-record-change-r
   - 2026-10-27-hook-bundle-build-is-layout-independent
   - 2026-10-27-portable-ci-fixtures-and-grouped-local-d
+  - 2026-12-02-hook-latency-tests-judge-the-guard-against-a-same-run-baseline
+  - 2026-12-02-brief-for-request-58-hook-latency-tests
 tests:
   - "tests/core/contracts-phase3.test.ts"
   - "tests/core/config-phase3.test.ts"
@@ -59,6 +61,7 @@ tests:
   - "tests/pipelines/change-run.test.ts"
   - "tests/mcp/change-tools.test.ts"
   - "tests/hooks/entry.test.ts"
+  - "tests/hooks/overlay.test.ts"
   - "tests/hooks/index-build.test.ts"
   - "tests/hooks/bundle-fresh.test.ts"
   - "tests/cli/hook.test.ts"
@@ -66,6 +69,8 @@ tests:
   - "tests/e2e/change-protocol.test.ts"
   - "tests/e2e/change-guards.test.ts"
   - "tests/e2e/change-evidence.test.ts"
+  - "tests/helpers/timing.ts"
+  - "tests/regression/spec-first-changes-integrity.test.ts"
 ---
 
 # Spec-First Changes
@@ -75,12 +80,16 @@ A coding agent can write the code, then the requirement that describes it, then 
 
 A spec-first change reverses the order and enforces it. The requirement is written and approved first, the tests that cite it must fail against the old code, and only then is code written. Each capability sets how strictly this binds it, from observing to enforcing, so a repository can tighten one capability at a time. The pull request carries a packet that lists the requirements that changed, the evidence for each, any test that was weakened and any code no requirement asked for.
 
+The edit guard is a bundled node script that the host coding agent spawns before every edit, so its speed is part of the contract: a slow guard makes every edit slow. Its latency tests judge it against bare node start-up measured in the same run, because a fixed wall-clock budget on a spawned process mostly measures machine load (on 2026-12-02 such budgets failed the gate for eight unrelated requests while several jobs ran at once). The quiet-machine figures stay in the claims as information for a reader, not as the pass line.
+
 ## Users & Journeys
 - A developer starts a change for a capability, edits the requirement, approves it, writes tests and records a red run before any owned code is edited.
 - A coding agent that tries to edit owned code before the requirement and a failing test exist is stopped by the edit guard and told the next step.
 - A tech lead raises one capability from observe to warn to enforce while the rest of the repository stays advisory.
 - A reviewer opens a pull request and reads the proof packet: requirements that changed in plain words, how far each approval can be trusted, and code no requirement asked for.
 - A maintainer refactors without changing a requirement and the change closes on a green run of the capability's claim tests and a CI pass.
+- A builder runs `npm test` while other jobs load the machine: the latency tests pass, and the e2e test still prints the real numbers.
+- A builder slows the guard by mistake (a synchronous wait or a heavy import in the entry): the latency tests fail with a message that shows the hook times and the baseline times in milliseconds.
 
 ## Requirements
 - [ ] A change record is one JSON file named by an id of date, slug and four hex characters, lists at least one capability and has the kind feature, refactor or spike, so the record contract rejects an id that could leave the changes directory, a record without a capability and an unknown kind <!-- claim: change-record-contract -->
@@ -147,7 +156,7 @@ A spec-first change reverses the order and enforces it. The requirement is writt
 - [ ] The ownership index lists the files each capability owns, each capability's spec file, enforce level and source globs, the test globs, the specs and history directories, and every open change with its kind, capabilities, the test files its red run covered (the lock set), its red record's validity and whether its changed claims are approved against its base; closed changes are left out and a record that does not parse becomes a note, not an error <!-- claim: hook-index-contents -->
 - [ ] The index is cached in `.specguard/cache/hook-index.json` under a stat-only fingerprint of the config, every spec and history file, every change record and every red record; it is reused while the fingerprint holds, rebuilt in process the moment a spec, record or the config moves, and not rebuilt for a test or source edit (new source files are matched by the capabilities' globs); a corrupt cache is a miss and the cache is written atomically <!-- claim: hook-index-cache -->
 - [ ] Red validity is checked live: on every call the entry re-hashes the locked test files against the red record's tests hash, so editing a locked test makes red invalid without any index rebuild and restoring the file makes it valid again, and a red record that shows no failing test or ran on code that was not at base is never valid <!-- claim: hook-live-red -->
-- [ ] The hook decides with no model and no network, in about 55 ms on a warm index (node start-up included) and under 200 ms when it has to rebuild the index for a small repository; the committed test allows a generous second <!-- claim: hook-speed -->
+- [ ] The hook decides with no model and no network, answering from a warm index within a bounded multiple of bare node start-up: the median of five warm spawned runs is at most the helper's multiple of the median of five interleaved bare spawns and under 5000 ms; a cold run that rebuilds the index for a small repository is timed and printed but not asserted beyond the same ceiling (about 55 ms warm and under 200 ms cold on a quiet machine, kept as information) <!-- claim: hook-speed -->
 - [ ] Every decision except the silent ones is appended as one JSON line to `.specguard/cache/hooks.jsonl` with its time, session, agent, tool, paths, capabilities, level, code and change, and the log rolls over to `hooks.1.jsonl` past 1 MB, so it is bounded and never in git <!-- claim: hook-decision-log -->
 - [ ] The plugin ships the guard as one committed self-contained file that imports only node built-ins, so it needs no install step, and a test rebuilds it from the sources and fails when the committed bundle differs, and the rebuild depends only on the sources, the dependency versions and the esbuild version, so hoisted npm, nested npm and pnpm installs produce byte-identical working bundles even when invoked outside the repository; distinct versions of a bundled package remain distinct <!-- claim: hook-bundle-fresh -->
 - [ ] `specguard hook` has `pre-tool-use` (the same logic as the bundle, reading stdin), `build-index` (alias `index`: rebuild and cache the index), `doctor` (print the class of each path, or of a shell command, and what the guard would decide and why, as text or `--json`) and `log` (recent decisions, `--denied` for denials only) <!-- claim: hook-commands -->
@@ -160,4 +169,24 @@ A spec-first change reverses the order and enforces it. The requirement is writt
 - [ ] A refactor change opens only its own capability's code at once and needs no red, a requirement edit under it is reported as changing intent, and a spike may write code first but never reaches validated, not even with a passing CI verdict, and cannot be closed as done <!-- claim: e2e-refactor-spike -->
 - [ ] Two changes open on one capability are judged on the same changed claims and each needs its own red; any one with a valid red opens the code, and closing or abandoning it closes the code again unless the other has red <!-- claim: e2e-parallel-changes -->
 - [ ] A finished change is `provisional` while its proof comes only from local runs and `certified` only from a CI proof note for a clean commit, and `enforce raise --to enforce` is refused on the first and accepted on the second even in a checkout that holds no local proof, after which the guard denies edits made without a change <!-- claim: e2e-certified-needs-ci -->
-- [ ] With a change open and red recorded, the guard answers from its cached index in under 200 ms at the median and 500 ms at the 95th percentile per call (a spawned process, node start-up included; about 50 ms on a quiet machine), for allow and deny alike <!-- claim: e2e-hook-latency -->
+- [ ] With a change open and red recorded, the guard answers from its cached index for allow and deny alike within a bounded multiple of bare node start-up: over 30 spawned calls alternating an owned and an unowned file, interleaved with 30 bare spawns, the hook p50 and p95 are at most the helper's multiple of the baseline p50 and p95 and under 2000 ms and 5000 ms respectively, and the test prints one line with the index-rebuild time, the hook p50 and p95 and the baseline p50 and p95 in milliseconds (about 50 ms per call on a quiet machine, kept as information) <!-- claim: e2e-hook-latency -->
+- [ ] A shared helper at `tests/helpers/timing.ts` measures a bare node start-up baseline in the same test as the hook runs: each baseline sample is `spawnSync(process.execPath, ['-e', ''])` timed with `performance.now()` exactly as `runBundle` in `tests/helpers/hook-repo.ts` times the hook, with the same `env` shape, and the baseline samples are interleaved one-for-one with the hook samples so a load change during the test moves both series <!-- claim: hook-latency-baseline -->
+- [ ] The helper's assertion is relative with an absolute backstop: it takes the hook series and the baseline series, compares the hook median to the baseline median and, when asked, the hook 95th percentile to the baseline 95th percentile, and passes only when each hook figure is at most a named multiple of its baseline figure and also under a named absolute ceiling; the fastest hook sample must also be within an exported absolute margin (100 ms) of the fastest baseline sample (the sample load affects least, because load scales hook and baseline together, so the margin does not trip an unchanged hook under load); on a quiet machine the hook already sits about 30 to 35 ms above the baseline, so the margin catches a regression above roughly 100 ms minus that gap; the multiple, the margin and the ceilings are exported constants with a comment that records the measurements the multiple was chosen from (the reviewer measured hook/baseline ratios of 1.8 to 2.0 on a quiet machine and 1.8 to 2.1 with 18 busy loops), the multiple is no more than 3, and no ceiling is more than ten times the figure it replaces (5000 ms for the entry and overlay tests, five times their 1000 ms; 2000 ms p50 and 5000 ms p95 for the e2e test, ten times) <!-- claim: hook-latency-ratio -->
+- [ ] When the helper's assertion fails, the message shows both series in whole milliseconds, their medians and 95th percentiles, the multiple and the ceiling, so a person can tell a slow guard from a slow machine from the test output alone <!-- claim: hook-latency-failure-message -->
+- [ ] The helper's judgement is proven in-process with stubbed timings in `tests/hooks/entry.test.ts`: a hook series about 300 ms above a baseline series of tens of milliseconds fails the assertion, a hook series within the multiple passes, and a series within the multiple but above the absolute ceiling fails; margin cases: a loaded baseline series around 150 ms against a hook series around 300 ms (fastest samples 80 ms apart) passes, a quiet baseline of 40 ms against a hook of 200 ms fails, and a series within 3x on the medians whose fastest sample is more than the margin above the baseline's fails <!-- claim: hook-latency-helper-judgement -->
+- [ ] In overlay mode the warm guard is judged the same way through the shared helper, not an absolute budget: in `tests/hooks/overlay.test.ts` the median of five warm calls is at most the helper's multiple of the median of five interleaved bare spawns and under 5000 ms, with the decision still `deny`; the `integration-surfaces#hook-overlay` claim wording is unchanged because it states no number, and only the test's title and body change <!-- claim: hook-overlay-latency-uses-baseline -->
+- [ ] The reason for the rewording is recorded as a history entry, listed in this spec's `history`, saying that the pass line moved from fixed milliseconds to a same-run baseline because of the 2026-12-02 gate failures under load, and that the quiet-machine figures were kept as information; `specguard check` passes after the change with no new unowned files, untested requirements or drift <!-- claim: hook-latency-history-recorded -->
+
+## Scenarios
+
+### Scenario 1: busy machine, unchanged guard
+**Steps:**
+1. Start one `node -e 'for(;;){}'` per CPU core.
+2. Run `npm test` three times in a row.
+3. All three latency tests pass each time; the e2e test prints its latency line with both series.
+
+### Scenario 2: a deliberately slowed guard
+**Steps:**
+1. Add a synchronous wait of about 300 ms to `src/hooks/entry.ts` before the decision and rebuild the bundle with `npm run build:hook`.
+2. Run the three test files on a quiet machine: each latency test fails, and the message shows the hook series far above the baseline series.
+3. Revert the wait, rebuild the bundle, run again: all pass and the committed bundle is byte-identical to before.

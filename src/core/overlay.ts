@@ -40,6 +40,11 @@ export interface ConfigResolution {
   /** The directory holding `.specguard/config.json` (the config's rootDir). */
   dir: string;
   via: ConfigVia;
+  /**
+   * Set by `loadConfig`: false when the config's directory or an `extends` target sits inside the git toplevel of the
+   * project (so an in-repo path reached through `SPECGUARD_CONFIG` or an overlay is still the repository's own).
+   */
+  trusted?: boolean;
   /** The overlay root the config was found under (`env-overlay`, `overlay`). */
   overlayRoot?: string;
   /** The real repository the config's app points at (`env-overlay`, `overlay`). */

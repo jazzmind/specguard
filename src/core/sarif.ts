@@ -7,6 +7,13 @@
 import type { RemediationPlan } from './remediation-schema.js';
 import { UNRESOLVED } from './remediation-schema.js';
 
+/** `CWE-89` becomes `external/cwe/cwe-89`, the tag form GitHub code scanning shows. */
+function categoryTags(item: RemediationPlan['items'][number]): string[] {
+  const c = item.category;
+  if (!c) return [];
+  return [c.class, ...(c.cwe ?? []).map((id) => `external/cwe/${id.toLowerCase()}`), ...(c.owasp ?? []).map((id) => `external/owasp/${id.toLowerCase()}`)];
+}
+
 type SarifLevel = 'error' | 'warning' | 'note';
 
 const LEVEL: Record<string, SarifLevel> = { critical: 'error', high: 'error', moderate: 'warning', low: 'note', info: 'note' };
@@ -43,7 +50,7 @@ export function planToSarif(plan: RemediationPlan): SarifLog {
         id: ruleId,
         name: ruleId.replace(/[^A-Za-z0-9]+/g, ' ').trim().replace(/ (\w)/g, (_m, c: string) => c.toUpperCase()),
         shortDescription: { text: item.title },
-        properties: { 'security-severity': SCORE[item.severity] ?? '5.0', tags: ['security', item.type] },
+        properties: { 'security-severity': SCORE[item.severity] ?? '5.0', tags: [...new Set(['security', item.type, ...categoryTags(item)])] },
       });
     }
     const files = item.files.length > 0 ? item.files : finding?.file ? [finding.file] : [];
@@ -59,7 +66,7 @@ export function planToSarif(plan: RemediationPlan): SarifLog {
           ...(file === finding?.file && finding?.line ? { region: { startLine: finding.line } } : {}),
         },
       })),
-      properties: { severity: item.severity, status: item.status, capability: item.capability ?? null, claims: item.claims },
+      properties: { severity: item.severity, ...(item.category ? { category: item.category.class } : {}), status: item.status, capability: item.capability ?? null, claims: item.claims },
     });
   }
   return {

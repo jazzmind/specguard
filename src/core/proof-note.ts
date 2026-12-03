@@ -9,7 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { CHANGE_KINDS, type ChangeKind } from './change-record.js';
 import { PACKET_VERDICTS, type PacketVerdict } from './proof-packet.js';

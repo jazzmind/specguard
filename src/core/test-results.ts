@@ -325,7 +325,9 @@ export function parseJunitResults(text: string): TestCaseResult[] {
 
   const roots: Record<string, unknown>[] = [];
   if (isObject(doc.testsuites)) {
-    roots.push(...asArray((doc.testsuites as Record<string, unknown>).testsuite as Record<string, unknown>[] | undefined));
+    // `node --test --test-reporter=junit` puts top-level tests directly under <testsuites> (describe blocks become nested suites).
+    // walkSuite recurses into nested suites, so the container itself is the one root.
+    roots.push(doc.testsuites as Record<string, unknown>);
   } else if (doc.testsuites === '' || doc.testsuites === undefined) {
     roots.push(...asArray(doc.testsuite as Record<string, unknown>[] | undefined));
   }

@@ -7,6 +7,7 @@ import { OVERLAY_ENV } from '../../src/core/overlay.js';
 import { findProject } from '../../src/hooks/entry.js';
 import { makeNestedWorkspace, makeOverlayWorkspace, type OverlayWorkspace } from '../helpers/overlay-fixture.js';
 import { runBundle } from '../helpers/hook-repo.js';
+import { ENTRY_CEILING_MS, expectWithinBaseline, sampleAgainstBaseline } from '../helpers/timing.js';
 
 const edit = (cwd: string, file: string): string =>
   JSON.stringify({ session_id: 's-1', cwd, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: file, old_string: 'a', new_string: 'b' } });
@@ -70,13 +71,15 @@ describe('the edit guard in overlay mode [integration-surfaces]', () => {
     expect(decisionOf(run(ws, ws.api, path.join(ws.api, 'src/shop/cart.ts'), env))).toBe('deny');
   });
 
-  // [claims: capabilities/integration-surfaces#hook-overlay]
-  it('stays quick once the index is cached (generous bound: 1 s per call)', () => {
+  // [claims: capabilities/integration-surfaces#hook-overlay, capabilities/spec-first-changes#hook-overlay-latency-uses-baseline]
+  it('stays within a bounded multiple of bare node start-up once the index is cached', () => {
     const ws = makeOverlayWorkspace({ shop: 'enforce' });
-    run(ws, ws.api, path.join(ws.api, 'src/shop/cart.ts'));
-    const warm = run(ws, ws.api, path.join(ws.api, 'src/shop/cart.ts'));
-    expect(decisionOf(warm)).toBe('deny');
-    expect(warm.ms).toBeLessThan(1000);
+    const file = path.join(ws.api, 'src/shop/cart.ts');
+    run(ws, ws.api, file);
+    let last = run(ws, ws.api, file);
+    const series = sampleAgainstBaseline(5, () => { last = run(ws, ws.api, file); return last.ms; }, { env: ws.env });
+    expect(decisionOf(last)).toBe('deny');
+    expectWithinBaseline(series, { ceilingP50Ms: ENTRY_CEILING_MS });
   });
 
   // [claims: capabilities/integration-surfaces#hook-overlay]

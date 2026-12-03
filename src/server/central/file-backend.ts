@@ -16,9 +16,8 @@ import { filePlanStore } from '../../core/state/plan-store.js';
 import { snapshotDigest, type Snapshot } from '../../core/snapshot.js';
 import type { RunManifest } from '../../core/publish-contract.js';
 import { writeFile } from '../../core/writer.js';
-import { PROJECT_NAME, WORKSPACE_NAME, EvidenceError, arrivalKey, gcPlan, manifestBlobs, newestFirst, nextReceivedAt, runListingOf, type AuditEntry, type Backend, type BlobState, type EvidenceStore, type PutMeta, type StoredRun, type WorkspaceDef, type WorkspaceStore, type SnapshotRecord, type SnapshotStore, type TokenRecord, type TokenStore, type UsageRow } from './backend.js';
+import { PROJECT_NAME, WORKSPACE_NAME, DEFAULT_BRANCHES, EvidenceError, arrivalKey, gcPlan, manifestBlobs, newestFirst, nextReceivedAt, runListingOf, type AuditEntry, type Backend, type BlobState, type EvidenceStore, type PutMeta, type StoredRun, type WorkspaceDef, type WorkspaceStore, type SnapshotRecord, type SnapshotStore, type TokenRecord, type TokenStore, type UsageRow } from './backend.js';
 
-const DEFAULT_BRANCHES = ['main', 'master'];
 
 function safeProject(name: string): string {
   if (!PROJECT_NAME.test(name)) throw new Error(`invalid project name "${name}"`);
@@ -216,7 +215,7 @@ export function fileBackend(dir: string): Backend {
       .filter((f) => f.endsWith('.meta.json'))
       .map((f) => readJson<SnapshotRecord | null>(path.join(d, f), null))
       .filter((r): r is SnapshotRecord => Boolean(r))
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+      .sort((a, b) => arrivalKey(a).localeCompare(arrivalKey(b)));
   };
 
   const snapshots: SnapshotStore = {
@@ -225,7 +224,7 @@ export function fileBackend(dir: string): Backend {
       const id = `${snapshot.createdAt.replace(/[^0-9]/g, '').slice(0, 17)}-${randomBytes(3).toString('hex')}`;
       const d = snapshotDir(snapshot.project);
       // Stamping and writing happen together, so two publishes cannot be stamped in the wrong order.
-      return serially(d, async () => {
+      return serially(`snapshots:${snapshot.project}`, async () => {
         const newest = records(snapshot.project).map((r) => r.receivedAt).filter((t): t is string => Boolean(t)).sort().at(-1);
         const record: SnapshotRecord = {
           id,

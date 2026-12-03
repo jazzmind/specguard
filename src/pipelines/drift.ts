@@ -64,6 +64,8 @@ export interface DriftOpts {
 export function getChangedFiles(range: string, cwd: string): string[] {
   const out = execFileSync('git', ['diff', '--name-only', range], {
     cwd, encoding: 'utf-8',
+    // A fresh or shallow checkout has no HEAD~1: git's usage text must not leak to the caller's stderr. The error still throws.
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
   return out.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => l.split(path.sep).join('/'));
 }
@@ -73,7 +75,7 @@ export const driftGit = { getChangedFiles };
 function getFileDiff(absPath: string, cwd: string, range: string): string {
   try {
     const rel = path.relative(cwd, absPath).split(path.sep).join('/');
-    return execFileSync('git', ['diff', range, '--', rel], { cwd, encoding: 'utf-8' }).slice(0, 4000);
+    return execFileSync('git', ['diff', range, '--', rel], { cwd, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }).slice(0, 4000);
   } catch {
     return '';
   }

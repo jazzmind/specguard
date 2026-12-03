@@ -27,29 +27,30 @@ describe('arming GitHub auto-merge [auto-merge-enforcement]', () => {
   // [claims: capabilities/security-and-remediation#auto-merge-enforcement]
   it('merges when ready only on a branch with required checks', () => {
     const { gh, calls } = fakeGh({ api: done('{"contexts":["ci"]}'), 'pr merge': done() });
-    expect(armAutoMerge(gh, '/wt', 'https://x/pr/9', 'main')).toEqual({ armed: true });
-    expect(calls[0][1]).toBe('repos/{owner}/{repo}/branches/main/protection/required_status_checks');
-    expect(calls[1]).toEqual(['pr', 'merge', 'https://x/pr/9', '--auto', '--squash']);
+    expect(armAutoMerge(gh, '/wt', 'https://x/pr/9', 'main', 'me/app')).toEqual({ armed: true });
+    expect(calls[0][1]).toBe('repos/me/app/branches/main/protection/required_status_checks');
+    expect(calls[1]).toEqual(['pr', 'merge', 'https://x/pr/9', '--auto', '--squash', '--repo', 'me/app']);
+    expect(armAutoMerge(gh, '/wt', 'u', 'main', undefined).armed).toBe(false);
   });
 
   // [claims: capabilities/security-and-remediation#auto-merge-enforcement]
   it('never asks to merge an unprotected branch, which would merge before any check ran', () => {
     const notFound: ExecResult = { stdout: '{"message":"Branch not protected"}', stderr: 'HTTP 404', status: 1 };
     const unprotected = fakeGh({ api: notFound, 'pr merge': done() });
-    const res = armAutoMerge(unprotected.gh, '/wt', 'https://x/pr/9', 'main');
+    const res = armAutoMerge(unprotected.gh, '/wt', 'https://x/pr/9', 'main', 'me/app');
     expect(res.armed).toBe(false);
     expect(res.reason).toMatch(/no required status checks/);
     expect(unprotected.calls.flat()).not.toContain('merge');
 
     const noChecks = fakeGh({ api: done('{"contexts":[],"checks":[]}'), 'pr merge': done() });
-    expect(armAutoMerge(noChecks.gh, '/wt', 'u', 'main').armed).toBe(false);
+    expect(armAutoMerge(noChecks.gh, '/wt', 'u', 'main', 'me/app').armed).toBe(false);
     expect(noChecks.calls.flat()).not.toContain('merge');
   });
 
   // [claims: capabilities/security-and-remediation#auto-merge-enforcement]
   it('reports a failed merge request instead of claiming it armed, and encodes the branch name', () => {
     const { gh, calls } = fakeGh({ api: done('{"contexts":["ci"]}'), 'pr merge': { stdout: '', stderr: 'auto-merge is not allowed for this repository', status: 1 } });
-    const res = armAutoMerge(gh, '/wt', 'u', 'release/1.x');
+    const res = armAutoMerge(gh, '/wt', 'u', 'release/1.x', 'me/app');
     expect(res.armed).toBe(false);
     expect(res.reason).toContain('auto-merge is not allowed for this repository');
     expect(calls[0][1]).toContain('release%2F1.x');

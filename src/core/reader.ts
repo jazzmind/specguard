@@ -7,7 +7,7 @@
  * Security: rejects paths that contain null bytes, URL-encoded traversal
  * sequences, or resolve into restricted OS system directories.
  */
-import { readFile as fsReadFile, access } from 'node:fs/promises';
+import { readFile as fsReadFile, access, stat as fsFileStat } from 'node:fs/promises';
 import path from 'node:path';
 import { glob } from 'tinyglobby';
 
@@ -61,6 +61,12 @@ function validatePath(filePath: unknown): void {
 export async function readFile(filePath: string): Promise<string> {
   validatePath(filePath);
   return fsReadFile(filePath, 'utf-8');
+}
+
+/** Size of a file in bytes, without reading it. */
+export async function fileSize(filePath: string): Promise<number> {
+  validatePath(filePath);
+  return (await fsFileStat(filePath)).size;
 }
 
 /** Return true if a path exists and is accessible. */

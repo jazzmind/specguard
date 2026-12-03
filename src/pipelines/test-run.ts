@@ -8,7 +8,6 @@
  *
  * Spec: specs/capabilities/conformance-testing.md
  */
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
@@ -28,6 +27,7 @@ import { loadWorkspace, type WorkspaceManifest } from '../core/workspace.js';
 import type { TestLayer } from '../core/test-layers.js';
 import { affectedUnits, unitDependencies, unitsToTest } from '../core/workspace-units.js';
 import { runResultsIngest } from './results.js';
+import { realGit } from './remediate/git.js';
 
 export interface TestRunPipelineOpts {
   /** Only this app. */
@@ -202,7 +202,8 @@ export function ownedTreeHash(root: string, files: string[]): string {
 
 function headSha(root: string): string | undefined {
   try {
-    return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined;
+    const r = realGit(['rev-parse', 'HEAD'], root);
+    return r.status === 0 ? r.stdout.trim() || undefined : undefined;
   } catch {
     return undefined;
   }
@@ -210,7 +211,9 @@ function headSha(root: string): string | undefined {
 
 /** Throws when git fails: an unknown ref must not look like "nothing changed". */
 function gitLines(root: string, args: string[]): string[] {
-  return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').map((l) => l.trim()).filter(Boolean);
+  const r = realGit(args, root);
+  if (r.status !== 0) throw new Error(`git ${args[0]} failed`);
+  return r.stdout.split('\n').map((l) => l.trim()).filter(Boolean);
 }
 
 /** Files changed since `since` (or in the working tree), including new untracked files. Repo-relative, POSIX. */
