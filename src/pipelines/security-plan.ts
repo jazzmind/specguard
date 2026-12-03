@@ -17,11 +17,13 @@ import {
   ITEM_STATUSES,
   UNRESOLVED,
   type ItemStatus,
+  type FindingRef,
   type PlanItem,
   type RemediationPlan,
 } from '../core/remediation-schema.js';
 import type { PipelineResult, SpecGuardConfig } from '../core/types.js';
 import { emptyResult } from '../core/types.js';
+import { diffFindings, findingKey, type DiffableFinding } from '../core/finding-diff.js';
 import { filePlanStore, listPlanFiles, readPlanFile, type PlanStore } from '../core/state/plan-store.js';
 import { writeHistory } from './history.js';
 
@@ -237,4 +239,85 @@ export function runPlanShow(config: SpecGuardConfig, planId: string): PipelineRe
     return result;
   }
   return describePlan(plan);
+}
+
+/** One finding (or several identical ones) in a plan diff. */
+export interface PlanDiffEntry {
+  detector: string;
+  ruleId?: string;
+  path?: string;
+  message: string;
+  /** How many identical findings (same detector, rule, path and message) this entry stands for. */
+  count: number;
+  category?: NonNullable<FindingRef['category']>;
+  /** Ids of the plan items that carry it (plan A's for removed and unchanged, plan B's for added). */
+  items: string[];
+}
+
+/** The stable machine format of `security plan diff --json` (under the `planDiff` key of the result). */
+export interface PlanDiffReport {
+  version: 1;
+  planA: string;
+  planB: string;
+  added: PlanDiffEntry[];
+  removed: PlanDiffEntry[];
+  unchanged: PlanDiffEntry[];
+  /** Totals of `count` over each list. */
+  counts: { added: number; removed: number; unchanged: number };
+}
+
+type PlanFinding = DiffableFinding & { message: string; category?: FindingRef['category']; itemId: string };
+
+const flatten = (plan: RemediationPlan): PlanFinding[] =>
+  plan.items.flatMap((item) => item.findings.map((f): PlanFinding => ({ detector: f.detector, ruleId: f.ruleId, path: f.file, message: f.message, ...(f.category ? { category: f.category } : {}), itemId: item.id })));
+
+/** Compare two plans' findings as multisets keyed by (detector, ruleId, path, message). Line numbers and fingerprints are ignored. */
+export function diffPlans(a: RemediationPlan, b: RemediationPlan): PlanDiffReport {
+  const fa = flatten(a);
+  const fb = flatten(b);
+  const diff = diffFindings(fa, fb);
+  const itemsOf = (list: PlanFinding[], key: string): string[] => [...new Set(list.filter((f) => findingKey(f) === key).map((f) => f.itemId))];
+  const entry = (list: PlanFinding[]) => (c: { key: string; finding: PlanFinding; count: number }): PlanDiffEntry => ({
+    detector: c.finding.detector,
+    ...(c.finding.ruleId ? { ruleId: c.finding.ruleId } : {}),
+    ...(c.finding.path ? { path: c.finding.path } : {}),
+    message: c.finding.message,
+    count: c.count,
+    ...(c.finding.category ? { category: c.finding.category } : {}),
+    items: itemsOf(list, c.key),
+  });
+  const added = diff.added.map(entry(fb));
+  const removed = diff.removed.map(entry(fa));
+  const unchanged = diff.unchanged.map(entry(fa));
+  const sum = (l: PlanDiffEntry[]): number => l.reduce((n, e) => n + e.count, 0);
+  return { version: 1, planA: a.id, planB: b.id, added, removed, unchanged, counts: { added: sum(added), removed: sum(removed), unchanged: sum(unchanged) } };
+}
+
+export function describePlanDiff(d: PlanDiffReport): string[] {
+  const line = (sign: string, e: PlanDiffEntry): string =>
+    `  ${sign} ${e.count > 1 ? `${e.count}x ` : ''}[${e.detector}] ${e.ruleId ?? '-'} ${e.path ?? '-'}  ${e.message}${e.category ? `  <${e.category.class}${e.category.cwe?.length ? ` ${e.category.cwe.join(',')}` : ''}>` : ''}`;
+  return [
+    `${d.planA} -> ${d.planB}: ${d.counts.added} added, ${d.counts.removed} removed, ${d.counts.unchanged} unchanged`,
+    ...(d.added.length ? ['added:', ...d.added.map((e) => line('+', e))] : []),
+    ...(d.removed.length ? ['removed:', ...d.removed.map((e) => line('-', e))] : []),
+    ...(d.unchanged.length ? ['unchanged:', ...d.unchanged.map((e) => line('=', e))] : []),
+  ];
+}
+
+export function runPlanDiff(config: SpecGuardConfig, planA: string, planB: string): PipelineResult {
+  const result = emptyResult('security-plan');
+  const a = readPlan(config, planA);
+  const b = readPlan(config, planB);
+  const missing = [a ? undefined : planA, b ? undefined : planB].filter((x): x is string => x !== undefined);
+  if (!a || !b) {
+    result.failed = missing.length;
+    result.exitCode = ExitCode.InternalError;
+    result.messages.push(...missing.map((m) => `no plan "${m}"`));
+    return result;
+  }
+  const d = diffPlans(a, b);
+  result.planDiff = d;
+  result.messages.push(...describePlanDiff(d));
+  // A diff is a report, not a gate: it exits 0 whatever it finds.
+  return result;
 }

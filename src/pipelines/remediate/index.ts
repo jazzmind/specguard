@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { Advisory, Severity } from '../../core/advisory.js';
-import { SEVERITIES } from '../../core/advisory.js';
+import { meetsThreshold, SEVERITIES } from '../../core/advisory.js';
 import { detectDependencyAdvisories } from '../../core/ecosystems/index.js';
 import { defaultRunner } from '../../core/ecosystems/types.js';
 import type { CallLabels } from '../../core/gateway-labels.js';
@@ -39,6 +39,7 @@ import {
   LOCK_TTL_MS,
   type Worktree,
 } from './git.js';
+import { codeFindingDelta, findingsFromDetection, scanCode, scanFindingOf } from './rescan.js';
 import { existingWork, planDependencies, sastBranch } from './plan.js';
 import { findingIdsForKeys, linkKeysForRemediateItem, renderFindingLinksBlock, renderFindingTrailers } from './finding-links.js';
 import { renderPrBody } from './report.js';
@@ -62,6 +63,8 @@ export type { RemediateDeps, RemediateOpts, RemediationReport } from './types.js
 
 export interface RemediateResult extends PipelineResult {
   report?: RemediationReport;
+  /** Where the evidence JSON for this run was written, relative to the project root (absolute for a dry run). */
+  reportPath?: string;
 }
 
 const defaultHttp: RemediateDeps['http'] = async (url, headers = {}) => {
@@ -233,7 +236,7 @@ export async function runRemediate(config: SpecGuardConfig, opts: RemediateOpts 
     // A key shared by two fixes does not name either of them. A key shared by two plan items is the same.
     const blockedFindingKeys = new Set<string>([...(opts.ambiguousFindingKeys ?? []), ...[...linkKeyCounts].filter(([, n]) => n > 1).map(([key]) => key)]);
     for (const item of runnable) {
-      const itemReport = await processItem({ item, config, cfg, deps, opts, gitTop, relRoot, tmpRoot, baseline, advisoriesBefore, registry, evidenceDir, runId, threshold, worktrees, log, blockedFindingKeys });
+      const itemReport = await processItem({ item, config, cfg, deps, opts, gitTop, relRoot, tmpRoot, baseline, advisoriesBefore, registry, evidenceDir, runId, threshold, worktrees, log, blockedFindingKeys, detection });
       report.results.push(itemReport);
       result.items.push({ key: item.branch, status: itemReport.error ? 'failed' : itemReport.skipped ? 'skipped' : 'created', message: itemReport.error ?? itemReport.verdict });
       if (itemReport.error) result.failed += 1;
@@ -263,6 +266,7 @@ export async function runRemediate(config: SpecGuardConfig, opts: RemediateOpts 
       const out = path.join(evidenceRoot, opts.dryRun ? 'report.json' : `${runId}.json`);
       mkdirSync(path.dirname(out), { recursive: true });
       writeFileSync(out, JSON.stringify(report, null, 2) + '\n');
+      result.reportPath = opts.dryRun ? out : path.relative(root, out).split(path.sep).join('/');
       log(`report: ${out}`);
     } catch {
       /* the report is best-effort */
@@ -289,6 +293,8 @@ interface ItemCtx {
   worktrees: Worktree[];
   log: (l: string) => void;
   blockedFindingKeys: ReadonlySet<string>;
+  /** What detection saw before any patch, for the code re-scan comparison. */
+  detection: DetectionReport;
 }
 
 /** Labels for the AI calls made while one item is applied and verified (the gateway sees them as headers). */
@@ -326,6 +332,15 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
     const ecos = projectEcosystems(c.config, root, deps.run, opts.app);
     const scope = scopeFor(item.changeType, ecos, wt.dir, item.issue ? [item.issue] : []);
     const limits = { maxFiles: cfg.maxFilesChanged ?? DEFAULT_LIMITS.maxFiles, maxLines: cfg.maxLinesChanged ?? DEFAULT_LIMITS.maxLines };
+    // A fresh worktree has no node_modules or venv. A dependency fix installs as part of the fix; a code fix must
+    // install first, or the patched test run fails for a reason that has nothing to do with the patch.
+    // Done before the snapshot so install churn (a lockfile touch-up) is not counted as the fix's change.
+    if (item.changeType === 'code') {
+      for (const { dir, eco } of ecos) {
+        const inst = await installProject(eco, dir, deps.run, cfg);
+        if (!inst.ok) c.log(`[warn] ${item.branch}: install failed for ${eco.id} in ${path.relative(root, dir) || '.'}: ${inst.output.slice(-200).trim()}`);
+      }
+    }
     const before = snapshotTree(deps.git, wt.dir);
     const check = () => enforce(collectChanges(deps.git, wt!.dir, before, scope, true), limits);
 
@@ -376,6 +391,25 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
       redetect,
       selection,
       threshold: c.threshold,
+      findingDelta: async (advisoriesAfter) => {
+        if (item.changeType === 'code' && item.issue) {
+          const scan = await scanCode(c.config, root, deps, c.threshold, opts.app);
+          const ranBefore = c.detection.sources.filter((d) => d === 'semgrep' || d === 'gitleaks');
+          const { delta, warnings } = codeFindingDelta(findingsFromDetection(c.detection), scanFindingOf(item.issue), scan, ranBefore);
+          for (const w of warnings) c.log(`[warn] ${item.branch}: ${w}`);
+          return delta;
+        }
+        const target = new Set(item.advisories.flatMap((a) => [a.id, ...a.aliases]).map((s) => s.toUpperCase()));
+        const ids = (a: Advisory): string[] => [a.id, ...a.aliases].map((s) => s.toUpperCase());
+        const beforeIds = new Set(c.advisoriesBefore.flatMap(ids));
+        return {
+          targetGone: !advisoriesAfter.some((a) => ids(a).some((i) => target.has(i))),
+          newFindings: advisoriesAfter
+            .filter((a) => meetsThreshold(a.severity, c.threshold) && !ids(a).some((i) => beforeIds.has(i) || target.has(i)))
+            .map((a) => ({ detector: 'advisory', ruleId: a.id, path: a.package })),
+          detectorsRun: ['advisory'],
+        };
+      },
       evidenceDir: itemDir,
       runId: c.runId,
       afterBuild: check,
@@ -391,6 +425,7 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
     rep.build = { ok: out.build.ok, skipped: out.build.skipped };
     rep.typecheck = { ok: out.typecheck.ok, skipped: out.typecheck.skipped };
     rep.evidence.patchedLedger = out.patchedLedgerPath;
+    if (out.findingDelta) rep.findingDelta = out.findingDelta;
     if (item.changeType === 'code') {
       const sastAfter = out.advisoriesAfter.map((a) => a.id);
       rep.sastDelta = { before: c.advisoriesBefore.filter((a) => a.ecosystem === 'sast').length, after: sastAfter.length, new: sastAfter.filter((id) => !c.advisoriesBefore.some((b) => b.id === id)) };

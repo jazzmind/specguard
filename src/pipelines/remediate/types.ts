@@ -173,6 +173,8 @@ export interface ItemReport {
   build?: { ok: boolean; skipped?: boolean };
   typecheck?: { ok: boolean; skipped?: boolean };
   sastDelta?: { before: number; after: number; new: string[] };
+  /** What the fix did to the findings: was the target removed, did anything new appear, which detectors ran. */
+  findingDelta?: import('../../core/remediation-schema.js').FindingDelta;
   evidence: Record<string, string>;
   prBodyPath?: string;
   pr?: { url?: string; draft: boolean; pushed: boolean; recorded?: boolean };

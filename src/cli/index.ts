@@ -31,6 +31,7 @@ import { healCommand } from './commands/heal.js';
 import {
   securityCommand,
   securityFixCommand,
+  securityPlanDiffCommand,
   securityPlanListCommand,
   securityPlanSetStatusCommand,
   securityPlanShowCommand,
@@ -404,12 +405,13 @@ securityCmd
   .option('--dry-run', 'plan and verify in a temporary worktree without leaving a branch')
   .option('--no-llm', 'skip the model-based breaking-change analysis')
   .option('--allow-major', 'allow major-version upgrades')
+  .option('--verify', 'mark an item verified (not just fixed) only when the target finding is gone, nothing new appeared, behaviour is preserved and tests ran')
   .option('--ledger <file>', 'proof ledger the baseline starts from')
   .option('--app <name>', 'limit to one app')
   .action(
     async (
       plan: string | undefined,
-      opts: { item?: string; pr?: boolean; dryRun?: boolean; llm?: boolean; allowMajor?: boolean; ledger?: string; app?: string },
+      opts: { item?: string; verify?: boolean; pr?: boolean; dryRun?: boolean; llm?: boolean; allowMajor?: boolean; ledger?: string; app?: string },
       cmd: Command,
     ) => {
       await securityFixCommand(withGlobals(cmd, { ...opts, planId: plan, noLlm: opts.llm === false }));
@@ -426,6 +428,14 @@ securityPlanCmd
   .argument('[plan]', 'plan id, or latest (default)', 'latest')
   .action(async (plan: string, _o: Record<string, never>, cmd: Command) => {
     await securityPlanShowCommand(plan, withGlobals(cmd, {}));
+  });
+securityPlanCmd
+  .command('diff')
+  .description('compare two plans: findings added, removed and unchanged (counted by detector, rule, path and message)')
+  .argument('<planA>', 'the earlier plan id (or latest)')
+  .argument('<planB>', 'the later plan id (or latest)')
+  .action(async (a: string, b: string, _o: Record<string, never>, cmd: Command) => {
+    await securityPlanDiffCommand(a, b, withGlobals(cmd, {}));
   });
 securityPlanCmd
   .command('set-status')
