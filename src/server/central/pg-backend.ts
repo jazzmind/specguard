@@ -237,7 +237,9 @@ function planStore(db: Db, project: string): PlanStore {
       return row ? parse(row.body) : null;
     },
     async write(plan) {
-      // A write never overwrites a newer revision than the one it saw: it updates only at that revision, else reads again.
+      // A plain write replaces whatever is stored: the revision it reads here is re-read on every attempt, so it only
+      // keeps two writes from corrupting the row. It is last-write-wins. A caller that derives the new plan from the
+      // stored one must use `update` (read-modify-write at a revision) or `create` (insert only if absent).
       const stem = planStem(plan.id);
       for (let attempt = 0; attempt < MAX_RETRIES; attempt += 1) {
         const row = (await db.query<{ rev: number }>('SELECT rev FROM sg_plans WHERE project = $1 AND id = $2', [project, stem])).rows[0];
@@ -251,6 +253,11 @@ function planStore(db: Db, project: string): PlanStore {
         if ((written.rowCount ?? 0) === 1) return `postgres:${project}/${stem}`;
       }
       throw new Error(`plan ${stem} is being changed too often to write; try again`);
+    },
+    async create(plan) {
+      const stem = planStem(plan.id);
+      const inserted = await db.query('INSERT INTO sg_plans (project, id, rev, body, updated_at) SELECT $1::text,$2::text,1,$3::text,$4::text WHERE NOT EXISTS (SELECT 1 FROM sg_plans WHERE project = $1 AND id = $2) ON CONFLICT (project, id) DO NOTHING', [project, stem, JSON.stringify(plan), new Date().toISOString()]);
+      return (inserted.rowCount ?? 0) === 1;
     },
     async update(id, fn) {
       const resolved = await resolve(id);

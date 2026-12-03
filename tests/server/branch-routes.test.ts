@@ -77,20 +77,20 @@ describe.each(backendMakers)('branch routes: %s [branch-routes]', (_name, make) 
   it('keeps a PATCH on a plan item that lands while a publish is merging that plan', async () => {
     const inner = await make();
     let armed: (() => Promise<void>) | undefined;
-    // After the publish reads the stored plan, a PATCH is sent and given time to finish: unserialised, the publish then writes its stale merge over it.
+    // While the publish merges the stored plan, a PATCH is sent and given time to finish: unserialised, the publish then writes its stale merge over it.
     const backend: Backend = {
       ...inner,
       plans: (project) => {
         const store = inner.plans(project);
         return {
           ...store,
-          read: async (id) => {
-            const plan = await store.read(id);
-            const fire = armed;
-            armed = undefined;
-            if (fire && plan) await fire();
-            return plan;
-          },
+          update: async (id, fn) =>
+            store.update(id, async (plan) => {
+              const fire = armed;
+              armed = undefined;
+              if (fire) await fire();
+              return fn(plan);
+            }),
         };
       },
     };

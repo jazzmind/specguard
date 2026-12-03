@@ -20,6 +20,8 @@ export interface PlanStore {
   read(id: string): Promise<RemediationPlan | null>;
   /** Store a plan under its own id. Returns where it went. */
   write(plan: RemediationPlan): Promise<string>;
+  /** Store a plan only if none exists under its id. Returns false, writing nothing, when one does. */
+  create(plan: RemediationPlan): Promise<boolean>;
   /**
    * Read, change and write one plan as a step. Concurrent updates run one after another. Returns null when
    * the plan is missing, and does not write when `fn` throws.
@@ -159,6 +161,13 @@ export function filePlanStore(dir: string): PlanStore {
       const file = path.join(dir, `${planStem(plan.id)}.json`);
       await writeFile(file, `${JSON.stringify(plan, null, 2)}\n`);
       return file;
+    }),
+    create: (plan) => serially(`plan:${dir}:${planStem(plan.id)}`, async () => {
+      const problem = planDirProblem(dir);
+      if (problem) throw new Error(`plans folder refused: ${problem}`);
+      if (readPlanFile(dir, plan.id) || fs.existsSync(path.join(dir, `${planStem(plan.id)}.json`))) return false;
+      await writeFile(path.join(dir, `${planStem(plan.id)}.json`), `${JSON.stringify(plan, null, 2)}\n`);
+      return true;
     }),
     update: (id, fn) =>
       serially(`plan:${dir}:${planStem(id)}`, async () => {
