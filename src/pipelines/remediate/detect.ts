@@ -119,7 +119,7 @@ export async function detect(config: SpecGuardConfig, root: string, deps: Remedi
         const sev = semgrepSeverity(f.severity);
         if (!meetsThreshold(sev, opts.threshold)) continue;
         const rel = path.relative(root, path.resolve(dir, relSrc(f.path))).split(path.sep).join('/');
-        sastIssues.push({ kind: 'sast', ruleId: f.ruleId, path: rel, line: f.line, message: f.message, severity: sev });
+        sastIssues.push({ kind: 'sast', ruleId: f.ruleId, path: rel, line: f.line, message: f.message, severity: sev, ...(f.cwe?.length ? { cwe: f.cwe } : {}), ...(f.owasp?.length ? { owasp: f.owasp } : {}) });
       }
     }
   }

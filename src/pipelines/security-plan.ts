@@ -217,7 +217,7 @@ export function describePlan(plan: RemediationPlan): PipelineResult {
   const result = emptyResult('security-plan');
   result.messages.push(`${plan.id}  ${plan.createdAt}${plan.previous ? `  (carried over from ${plan.previous})` : ''}`);
   for (const i of plan.items) {
-    result.messages.push(`  ${i.id}  [${i.severity}] [${i.status}] ${i.type}/${i.change}  ${i.title}${i.capability ? `  (${i.capability})` : ''}${i.unit ? `  [${i.unit}]` : ''}${i.externalRef ? `  ext:${i.externalRef}` : ''}`);
+    result.messages.push(`  ${i.id}  [${i.severity}] [${i.status}] ${i.type}/${i.change}${i.category ? `  <${i.category.class}${i.category.cwe?.length ? ` ${i.category.cwe.join(',')}` : ''}>` : ''}  ${i.title}${i.capability ? `  (${i.capability})` : ''}${i.unit ? `  [${i.unit}]` : ''}${i.externalRef ? `  ext:${i.externalRef}` : ''}`);
     result.items.push({ key: i.id, status: UNRESOLVED.includes(i.status) ? 'failed' : 'ok', message: i.title });
   }
   return result;

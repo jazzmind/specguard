@@ -128,6 +128,48 @@
                 "repo": {
                   "description": "Project directory relative to the config root. Empty or absent: the root.",
                   "type": "string"
+                },
+                "category": {
+                  "description": "Weakness class and CWE/OWASP ids. Metadata only: never part of the fingerprint.",
+                  "type": "object",
+                  "properties": {
+                    "class": {
+                      "description": "Weakness class.",
+                      "type": "string",
+                      "enum": [
+                        "injection",
+                        "xss",
+                        "path-traversal",
+                        "ssrf",
+                        "deserialization",
+                        "crypto",
+                        "authn",
+                        "authz",
+                        "secrets",
+                        "misconfig",
+                        "vulnerable-dependency",
+                        "other"
+                      ]
+                    },
+                    "cwe": {
+                      "description": "CWE ids, such as `CWE-89`.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "owasp": {
+                      "description": "OWASP Top 10 ids, such as `A03:2021`.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "class"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [
@@ -229,6 +271,48 @@
               ],
               "additionalProperties": {}
             }
+          },
+          "category": {
+            "description": "The highest-ranked class across the item's findings, with their CWE and OWASP ids. Never part of the fingerprint.",
+            "type": "object",
+            "properties": {
+              "class": {
+                "description": "Weakness class.",
+                "type": "string",
+                "enum": [
+                  "injection",
+                  "xss",
+                  "path-traversal",
+                  "ssrf",
+                  "deserialization",
+                  "crypto",
+                  "authn",
+                  "authz",
+                  "secrets",
+                  "misconfig",
+                  "vulnerable-dependency",
+                  "other"
+                ]
+              },
+              "cwe": {
+                "description": "CWE ids, such as `CWE-89`.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "owasp": {
+                "description": "OWASP Top 10 ids, such as `A03:2021`.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "class"
+            ],
+            "additionalProperties": false
           },
           "externalRef": {
             "description": "Id of this item in an external tracker.",
