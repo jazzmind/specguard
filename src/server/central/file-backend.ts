@@ -215,7 +215,7 @@ export function fileBackend(dir: string): Backend {
       .filter((f) => f.endsWith('.meta.json'))
       .map((f) => readJson<SnapshotRecord | null>(path.join(d, f), null))
       .filter((r): r is SnapshotRecord => Boolean(r))
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+      .sort((a, b) => arrivalKey(a).localeCompare(arrivalKey(b)));
   };
 
   const snapshots: SnapshotStore = {

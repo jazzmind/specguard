@@ -19,6 +19,7 @@ tests:
   - "tests/pipelines/ci-run-local.test.ts"
   - "tests/server/branch-routes.test.ts"
   - "tests/server/branch-backend-contract.test.ts"
+  - "tests/server/registry-publish-order.test.ts"
 docs:
   - "docs/team-server.md"
 history:
@@ -28,6 +29,7 @@ history:
   - 2026-12-02-brief-for-request-52-the-team-server-val
   - 2026-12-02-brief-for-request-50-a-local-specguard-c
   - 2026-12-02-local-gate-run-without-a-base-fails-closed
+  - 2026-12-03-publish-serialised-and-arrival-ordered
 ---
 
 # A gate run outside hosted CI publishes its plan and proof
@@ -62,6 +64,8 @@ A gate that runs where no base can be found must say so and stop. Today a local 
 - [ ] On both backends, stamping `receivedAt` and inserting the snapshot happen in one serialised step per project, so concurrent puts to one project (`Promise.all` of several `put` calls, including on pg-mem Postgres) receive strictly increasing `receivedAt` values with no two equal, and the put that resolves last is the one `latestOnBranch` returns for its branch. <!-- claim: concurrent-puts-stamped-in-order -->
 - [ ] A stored record with no `receivedAt` ranks below every record that has one, whatever its client `createdAt`. A legacy record whose `createdAt` lies in the future never outranks a newer stamped record on the same branch, on either backend. <!-- claim: unstamped-ranks-last -->
 - [ ] The registry merges a published snapshot's plan into the project plan store only when the snapshot's branch is a default branch (`main` or `master`) or the snapshot names no branch. A publish from any other branch is still stored, readable through the branch routes and counted by prune, but leaves the project plan store byte-for-byte unchanged, so `PATCH` on plan items keeps working on the default-branch store alone. <!-- claim: default-branch-plan-store -->
+- [ ] The registry runs a publish's put, its plan-store merge and its prune as one serialised step per project, so when several default-branch publishes race, the project plan store (the unbranched plan and SARIF routes) ends on the same snapshot `?branch=main` serves: the one that arrived last, on both backends. <!-- claim: publish-serialised-per-project -->
+- [ ] On both backends the shown snapshot (`latest`) and prune order records by server arrival (`receivedAt`), never by the client's `createdAt`; a record without a stamp ranks below every stamped one and keeps its `createdAt` order among its own kind. A publisher whose clock runs behind has its new snapshot shown and kept, not pruned. <!-- claim: arrival-order-latest-and-prune -->
 - [ ] `GET /api/v1/projects/:project/security/plans/latest?branch=<b>` returns the remediation plan held in that branch's newest snapshot, together with the snapshot's branch, commit, runner, origin, received time and who published it. Without `branch` it returns the project plan store, which holds only default-branch publishes: after publishing `main` and then `feat/x` last, the unbranched read still returns main's plan while `?branch=feat/x` returns the feature plan. An empty `branch` answers 400 saying branch must name a branch. A branch with no snapshot answers 404 naming the branch. <!-- claim: branch-plan-route -->
 - [ ] `GET /api/v1/projects/:project/security/sarif?branch=<b>` returns that same plan's unresolved items as SARIF 2.1.0 with content type `application/sarif+json`. The output comes from the same `planToSarif` the CLI's `security scan --sarif` uses, so for one plan the server's SARIF and the CLI's file are byte-identical. Without `branch` it serves the default branch's plan from the project plan store, unchanged by a later feature-branch publish. An empty `branch` answers 400 and it answers 404 when no plan exists. <!-- claim: branch-sarif-route -->
 - [ ] A caller holding a viewer token, or a viewer browser session, can read both branch routes for a project it may read and nothing outside that project. Its attempt to publish a snapshot answers 403, stores nothing, leaves the newest snapshot for every branch unchanged, and is recorded in the audit trail as a refused write with the reason. `specguard publish --push` with that token exits non-zero, prints the refusal, and still writes the local snapshot file. <!-- claim: read-only-caller-refused -->

@@ -111,7 +111,8 @@ const RECORD_COLUMNS = 'id, project, branch, commit_sha, created_at, origin, byt
 
 function snapshotStore(db: Db): SnapshotStore {
   const records = async (project: string): Promise<SnapshotRecord[]> =>
-    (await db.query<SnapshotRow>(`SELECT ${RECORD_COLUMNS} FROM sg_snapshots WHERE project = $1 ORDER BY created_at ASC, id ASC`, [project])).rows.map(recordOf);
+    // Oldest arrival first (unstamped legacy records below stamped ones), so `latest` and prune follow the server's order, not a client clock.
+    (await db.query<SnapshotRow>(`SELECT ${RECORD_COLUMNS} FROM sg_snapshots WHERE project = $1`, [project])).rows.map(recordOf).sort((a, b) => arrivalKey(a).localeCompare(arrivalKey(b)));
   const store: SnapshotStore = {
     async put(snapshot: Snapshot, meta?: PutMeta) {
       const body = JSON.stringify(snapshot);
