@@ -163,6 +163,8 @@ const llmObjectSchema = z
     model: z.string().default('claude-sonnet-4-6'),
     apiKeyEnv: z.string().optional(),
     baseUrl: z.string().optional(),
+    headers: z.record(z.string(), z.string()).optional(),
+    labelHeaderPrefix: z.string().optional(),
     models: z.object({ fast: llmTargetSchema.optional(), frontier: llmTargetSchema.optional() }).optional(),
     pipelines: z
       .record(

@@ -10,6 +10,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+import type { CallLabels } from './gateway-labels.js';
 import type { LlmConfig } from './types.js';
 
 export interface LlmRuntime {
@@ -50,6 +51,8 @@ export interface LlmScope {
   user?: string;
   /** Labels sent to the gateway with every call (for example the project). */
   tags?: string[];
+  /** Attribution labels sent to the gateway as headers (run, phase, rule, ...). */
+  labels?: CallLabels;
   /** Called after every successful call. */
   onUsage?: (usage: UsageEvent) => void;
 }
@@ -67,6 +70,21 @@ const scopeStore = new AsyncLocalStorage<ScopeState>();
  */
 export function runWithLlmScope<T>(scope: LlmScope, fn: () => T): T {
   return scopeStore.run({ ...scope, spend: { calls: 0, tokens: 0, usd: 0 }, budgetMessage: null }, fn);
+}
+
+const labelStore = new AsyncLocalStorage<CallLabels>();
+
+/**
+ * Run `fn` with extra gateway labels. Unlike `runWithLlmScope` this does not start a scope: spend and the budget
+ * stay those of the enclosing scope (or the process), so nothing is reset. Labels merge over the enclosing ones.
+ */
+export function withLlmLabels<T>(labels: CallLabels, fn: () => T): T {
+  return labelStore.run({ ...labelStore.getStore(), ...labels }, fn);
+}
+
+/** The labels in effect: the scope's, then those added by `withLlmLabels` (which win). */
+export function currentLlmLabels(): CallLabels {
+  return { ...scopeStore.getStore()?.labels, ...labelStore.getStore() };
 }
 
 export function currentLlmScope(): LlmScope | undefined {
