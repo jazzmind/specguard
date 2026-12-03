@@ -27,14 +27,19 @@ import { planStoreFor, readPlan } from './security-plan.js';
 export const CONTEXT_RADIUS = 20;
 export const MAX_CONTEXT_CHARS = 6000;
 const MAX_MESSAGE_CHARS = 1000;
+const MAX_RATIONALE_CHARS = 500;
 
 export const TriageAnswerSchema = z.object({
   verdict: z.enum(['true-positive', 'false-positive', 'uncertain']),
   fixable: z.boolean().describe('True when a small, local code change would plausibly fix it.'),
   confidence: z.number().min(0).max(1),
-  rationale: z.string().max(500),
+  // An over-long rationale is cut, not rejected: rejecting it threw away a valid verdict and left the item untriaged.
+  rationale: z
+    .string()
+    .describe('At most 500 characters.')
+    .transform((s) => (s.length > MAX_RATIONALE_CHARS ? s.slice(0, MAX_RATIONALE_CHARS - 1) + '…' : s)),
 });
-export type TriageAnswer = z.infer<typeof TriageAnswerSchema>;
+export type TriageAnswer = z.output<typeof TriageAnswerSchema>;
 
 const SYSTEM = withUntrustedNotice(
   'You triage one static-analysis finding in source code. Decide whether it is a real security flaw (true-positive), ' +

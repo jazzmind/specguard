@@ -13,7 +13,7 @@ import { RemediationPlanSchema, type PlanItem, type RemediationPlan } from '../.
 import { ExitCode } from '../../src/core/exit-codes.js';
 import { carryOver, readPlan, writePlan } from '../../src/pipelines/security-plan.js';
 import { runSecurityFix } from '../../src/pipelines/security-fix.js';
-import { contextWindow, runSecurityTriage } from '../../src/pipelines/security-triage.js';
+import { contextWindow, runSecurityTriage, TriageAnswerSchema } from '../../src/pipelines/security-triage.js';
 import { makeV2Repo } from '../helpers/v2-repo.js';
 import type { TmpRepo } from '../helpers/repo.js';
 
@@ -56,6 +56,15 @@ beforeEach(() => {
 });
 
 describe('security triage [security-triage]', () => {
+  // [claims: capabilities/security-and-remediation#security-triage]
+  it('cuts an over-long rationale instead of rejecting the answer', () => {
+    const parsed = TriageAnswerSchema.parse(answer({ rationale: 'x'.repeat(900) }));
+    expect(parsed.verdict).toBe('true-positive');
+    expect(parsed.rationale.length).toBe(500);
+    expect(parsed.rationale.endsWith('…')).toBe(true);
+    expect(TriageAnswerSchema.parse(answer()).rationale).toBe('looks real');
+  });
+
   // [claims: capabilities/security-and-remediation#security-triage]
   it('moves a fixable true positive to planned and records the triage', async () => {
     const config = await setup([item('sec-a')]);

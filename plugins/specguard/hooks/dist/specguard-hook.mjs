@@ -8030,6 +8030,7 @@ var init_config = __esm({
       minSeverity: external_exports.enum(["critical", "high", "moderate", "low"]).optional(),
       allowMajor: external_exports.boolean().optional(),
       maxAdvisories: external_exports.number().int().positive().optional(),
+      maxFixAttempts: external_exports.number().int().min(1).max(3).optional(),
       maxFilesChanged: external_exports.number().int().positive().optional(),
       maxLinesChanged: external_exports.number().int().positive().optional(),
       buildCommand: external_exports.string().optional(),
