@@ -2,7 +2,7 @@
   "name": "specguard",
   "displayName": "SpecGuard",
   "description": "Living Specification QA agent — spec coverage, drift detection, test generation, and security analysis in your IDE.",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "publisher": "WesSonnenreich",
   "repository": {
     "type": "git",
@@ -511,6 +511,12 @@
           "type": "boolean",
           "default": true,
           "description": "Automatically refresh coverage when spec files change."
+        },
+        "specguard.watchExclude": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["**/node_modules/**", "**/.git/**", "**/.claude/worktrees/**", "**/data/upgrade/**"],
+          "markdownDescription": "Glob patterns whose spec file changes never trigger a coverage refresh (generated trees such as git worktrees). Your `files.watcherExclude` patterns also apply."
         },
         "specguard.showStatusBar": {
           "type": "boolean",

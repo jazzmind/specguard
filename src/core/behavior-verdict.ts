@@ -31,7 +31,15 @@ export interface ProofReprove {
   reprovenWithNewFingerprint: string[];
 }
 
+export interface NewFindingRef {
+  detector: string;
+  ruleId?: string;
+  path?: string;
+}
+
 export interface VerdictInput {
+  /** Findings the patch introduced (code scan and secrets scan). Any one makes the verdict CHANGED. */
+  newFindings?: NewFindingRef[];
   threshold: Severity;
   changeType: 'dependency' | 'code';
   /** Ids (and aliases) of the advisories the change is meant to fix. */
@@ -144,6 +152,9 @@ export function computeVerdict(input: VerdictInput): VerdictResult {
     (a) => meetsThreshold(a.severity, input.threshold) && !advIds(a).some((i) => beforeIds.has(i)) && !advIds(a).some((i) => target.has(i)),
   );
   if (newAdv.length) add('changed', 'advisory-new', `new advisory at or above ${input.threshold}: ${newAdv.map((a) => `${a.id} (${a.severity})`).join(', ')}`);
+
+  const introduced = input.newFindings ?? [];
+  if (introduced.length) add('changed', 'finding-new', `the patch introduced ${introduced.length} new finding(s): ${introduced.slice(0, 5).map((f) => `${f.detector}:${f.ruleId ?? '?'}@${f.path ?? '?'}`).join('; ')}`);
 
   // --- build ---------------------------------------------------------------
   if (!input.build.ok) add('changed', 'build-red', 'build failed after the patch');

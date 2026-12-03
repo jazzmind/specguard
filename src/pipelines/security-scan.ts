@@ -23,6 +23,7 @@ import {
   type PlanSeverity,
   type RemediationPlan,
 } from '../core/remediation-schema.js';
+import { categorize, mergeCategories } from '../core/finding-taxonomy.js';
 import { buildSpecGraph, type SpecGraph, type SpecNode } from '../core/spec-graph.js';
 import { specsRootDir } from '../core/spec-key.js';
 import { cliVersion } from '../core/version.js';
@@ -172,7 +173,8 @@ export async function runSecurityScan(
   const add = (item: NewItem): void => {
     if (severityRank(item.severity) < floor) return;
     const unit = unitOf(item.files[0]);
-    fresh.push({ ...item, ...(unit ? { unit } : {}), status: 'open', statusHistory: [] });
+    const category = mergeCategories(item.findings.map((f) => f.category));
+    fresh.push({ ...item, ...(category ? { category } : {}), ...(unit ? { unit } : {}), status: 'open', statusHistory: [] });
   };
 
   for (const a of detection.advisories) {
@@ -187,7 +189,7 @@ export async function runSecurityScan(
       summary: a.fixedVersions.length
         ? `Upgrade ${a.package} to ${a.fixedVersions.join(' or ')}${a.direct ? '' : ' (transitive: pin it with an override)'}.`
         : `No fixed version of ${a.package} is published; replace it or mitigate the exposure.`,
-      findings: [{ id: a.id, detector: 'advisory', ruleId: a.source, message: a.title ?? a.id, file: manifest, ecosystem: a.ecosystem, package: a.package, ...(a.repo ? { repo: a.repo } : {}) }],
+      findings: [{ id: a.id, detector: 'advisory', ruleId: a.source, message: a.title ?? a.id, file: manifest, ecosystem: a.ecosystem, package: a.package, ...(a.repo ? { repo: a.repo } : {}), category: categorize({ detector: 'advisory' }) }],
       claims: [],
       files: [manifest],
       verify: { scope: 'all-proven', claims: [] },
@@ -204,7 +206,7 @@ export async function runSecurityScan(
       type: 'code',
       change: 'code',
       summary: s.message,
-      findings: [{ id: `${s.ruleId}@${s.path}${s.line ? `:${s.line}` : ''}`, detector: 'semgrep', ruleId: s.ruleId, message: s.message, file: s.path, ...(s.line ? { line: s.line } : {}) }],
+      findings: [{ id: `${s.ruleId}@${s.path}${s.line ? `:${s.line}` : ''}`, detector: 'semgrep', ruleId: s.ruleId, message: s.message, file: s.path, ...(s.line ? { line: s.line } : {}), category: categorize({ detector: 'semgrep', ruleId: s.ruleId, cwe: s.cwe, owasp: s.owasp }) }],
       ...(cap ? { capability: cap.id } : {}),
       claims: [],
       files: [s.path],
@@ -223,7 +225,7 @@ export async function runSecurityScan(
       change: 'config',
       summary: 'Rotate the credential, remove it from the source and history, and load it from the environment.',
       // The detector's message can quote the secret, so it is never copied into a plan.
-      findings: [{ id: `${s.ruleId}@${s.path}${s.line ? `:${s.line}` : ''}`, detector: 'gitleaks', ruleId: s.ruleId, message: `Secret detected by rule ${s.ruleId}`, file: s.path, ...(s.line ? { line: s.line } : {}) }],
+      findings: [{ id: `${s.ruleId}@${s.path}${s.line ? `:${s.line}` : ''}`, detector: 'gitleaks', ruleId: s.ruleId, message: `Secret detected by rule ${s.ruleId}`, file: s.path, ...(s.line ? { line: s.line } : {}), category: categorize({ detector: 'gitleaks', ruleId: s.ruleId }) }],
       ...(cap ? { capability: cap.id } : {}),
       claims: [],
       files: [s.path],
@@ -253,7 +255,7 @@ export async function runSecurityScan(
             type: 'code',
             change: 'code',
             summary: f.message,
-            findings: [{ id: `${detector.id}:${f.ruleId}@${f.path}${f.line ? `:${f.line}` : ''}`, detector: 'plugin', source: detector.id, ruleId: f.ruleId, message: f.message, file: f.path, ...(f.line ? { line: f.line } : {}) }],
+            findings: [{ id: `${detector.id}:${f.ruleId}@${f.path}${f.line ? `:${f.line}` : ''}`, detector: 'plugin', source: detector.id, ruleId: f.ruleId, message: f.message, file: f.path, ...(f.line ? { line: f.line } : {}), category: categorize({ detector: 'plugin', ruleId: f.ruleId }) }],
             ...(cap ? { capability: cap.id } : {}),
             claims: [],
             files: [f.path],

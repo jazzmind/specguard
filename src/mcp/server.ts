@@ -118,6 +118,11 @@ async function withActivityLog(
   }
 }
 
+/** True for a zod 4 schema; zod 3 schemas have no `_zod`. */
+function isZod4(schema: unknown): boolean {
+  return typeof schema === 'object' && schema !== null && '_zod' in schema;
+}
+
 /**
  * Register one tool per enabled plugin command, as `specguard_<name>`. A command
  * with `mcpParams` takes those typed inputs; otherwise free-form `args` and
@@ -129,6 +134,12 @@ export async function registerPluginTools(server: McpServer, cwd: string = proce
     if (command.mcp === false) continue;
     const name = `specguard_${command.name}`;
     const typed = command.mcpParams;
+    // A zod 3 schema (no `_zod`) cannot be registered next to zod 4 ones: say so rather than drop the tool silently.
+    const old = typed ? Object.keys(typed).filter((k) => !isZod4(typed[k])) : [];
+    if (old.length > 0) {
+      console.error(`[specguard-mcp] ${name} not registered: mcpParams ${old.join(', ')} ${old.length === 1 ? 'is' : 'are'} not a zod 4 schema (a schema built with zod 3 is not accepted). SpecGuard uses zod 4; build plugin schemas with zod ^4.`);
+      continue;
+    }
     try {
       server.registerTool(
         name,
@@ -157,8 +168,9 @@ export async function registerPluginTools(server: McpServer, cwd: string = proce
         },
       );
       registered.push(name);
-    } catch {
-      /* a core tool already has this name */
+    } catch (err) {
+      // Usually a core tool with this name (core tools win); say so, in case it is something else.
+      console.error(`[specguard-mcp] ${name} not registered: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
   return registered;

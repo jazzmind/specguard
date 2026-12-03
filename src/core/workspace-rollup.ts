@@ -54,10 +54,10 @@ export const RepoRollupSchema = z.object({
     provenPct: z.number(),
     testedPct: z.number(),
   }),
-  layers: z.record(z.enum(LAYER_NAMES), Tally),
+  layers: z.partialRecord(z.enum(LAYER_NAMES), Tally),
   security: z.object({
     planId: z.string().nullable(),
-    open: z.record(z.enum(SEVERITY_LEVELS), z.number()),
+    open: z.partialRecord(z.enum(SEVERITY_LEVELS), z.number()),
     total: z.number(),
   }),
   docs: z.object({ withDocs: z.number(), stale: z.array(z.string()) }),
@@ -76,7 +76,7 @@ export const WorkspaceRollupSchema = z.object({
     ignored: z.number(),
     coverage: RepoRollupSchema.shape.coverage,
     layers: RepoRollupSchema.shape.layers,
-    security: z.object({ open: z.record(z.enum(SEVERITY_LEVELS), z.number()), total: z.number() }),
+    security: z.object({ open: z.partialRecord(z.enum(SEVERITY_LEVELS), z.number()), total: z.number() }),
   }),
 });
 export type WorkspaceRollup = z.infer<typeof WorkspaceRollupSchema>;
@@ -250,7 +250,7 @@ export function readRepoInput(entry: { key: string; path: string; role: string; 
   const trace = readJson<TraceModel>(path.join(configDir, '.specguard', 'trace.json'));
   const ledgerFile = ['proofs.json', 'proof-ledger.json'].map((f) => path.join(configDir, '.specguard', f)).find((f) => existsSync(f));
   const ledger = ledgerFile ? newestIngest(ledgerFile) : { newest: null, unreadable: false };
-  const plan = readPlanFile(path.join(configDir, '.specguard', 'security', 'plans'), 'latest');
+  const plan = readPlanFile(path.join(configDir, '.specguard', 'security', 'plans'), 'latest', { allowTracked: true });
   return {
     ...entry,
     configured,

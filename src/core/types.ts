@@ -494,11 +494,15 @@ export interface LlmConfig {
   /** Name of the env var holding the API key. Bedrock IAM names a chain variable; the call uses SigV4. */
   apiKeyEnv: string;
   /**
-   * Endpoint override. Used by `openai`, `litellm`, `xai`, `cursor`, `bedrock-iam` and `bedrock-mantle`.
+   * Endpoint override. Used by `anthropic` (the AI SDK base includes `/v1`, e.g. `https://gw.example/v1`), `openai`, `litellm`, `xai`, `cursor`, `bedrock-iam` and `bedrock-mantle`.
    * Overrides `OPENAI_BASE_URL`, `LITELLM_BASE_URL` or `XAI_BASE_URL` for the matching provider, so one
    * server process can serve projects that use different gateways.
    */
   baseUrl?: string;
+  /** Static, non-secret headers sent with every call to header-capable providers (never bedrock-iam). */
+  headers?: Record<string, string>;
+  /** Prefix of the per-call label headers (run, repo, phase, rule, ...). Default `x-specguard-`. */
+  labelHeaderPrefix?: string;
   /**
    * Named model tiers. `fast` serves high-volume, latency-sensitive calls
    * (file summaries, on-demand docs, history proposals); `frontier` serves
@@ -705,6 +709,22 @@ export interface ValidateConfig {
 
 /** Settings for `specguard remediate`. Every field is optional. */
 export interface RemediateConfig {
+  /** Engine for code (Semgrep) fixes: `llm` (SpecGuard's LLM layer, one file in and out; default) or `claude-code` (a headless coding-agent CLI that may read the worktree). */
+  fixer?: 'llm' | 'claude-code';
+  /** Settings for the `claude-code` fixer. */
+  claudeCode?: {
+    bin?: string;
+    model?: string;
+    maxTurns?: number;
+    maxBudgetUsd?: number;
+    timeoutMs?: number;
+    /** Anthropic-compatible endpoint, without a trailing `/v1`. Default: `llm.baseUrl`, else the provider default. */
+    baseUrl?: string;
+    /** Name of the environment variable holding the key. Default: `llm.apiKeyEnv`. */
+    apiKeyEnv?: string;
+    /** Extra request headers sent with every model call (for an AI gateway). */
+    extraHeaders?: Record<string, string>;
+  };
   /** Lowest severity to remediate: critical | high | moderate | low. Default high. */
   minSeverity?: string;
   allowMajor?: boolean;
@@ -952,10 +972,20 @@ export interface SpecGuardConfig {
   auth?: AuthConfig;
   validate?: ValidateConfig;
   remediate?: RemediateConfig;
+  /**
+   * Scan settings. `semgrep.configs` pins the Semgrep rule sets (default `['auto']`); `SPECGUARD_SEMGREP_CONFIGS` in the
+   * real environment overrides it. Local paths from an in-repository config must stay inside the repository.
+   */
+  security?: { semgrep?: { configs?: string[] } };
   /** Directory the config was loaded from (the dir containing `.specguard/`). */
   rootDir?: string;
   /** How the config was found when not by the repository's own `.specguard/` (an overlay, or `SPECGUARD_CONFIG`). Absent otherwise. */
   resolvedVia?: ConfigResolution;
+  /**
+   * Operator-vouched `llm` and `remediate` settings, set when the repository's own config was used but `SPECGUARD_CONFIG`
+   * (real environment) names a config outside the repository: its security-sensitive keys are the trusted ones.
+   */
+  trustedLayer?: { llm?: LlmConfig; remediate?: RemediateConfig };
 }
 
 // ---------------------------------------------------------------------------
@@ -996,6 +1026,8 @@ export interface PipelineResult {
   /** The proof statement, set by `check` (see `src/core/proof-statement.ts`). */
   statement?: SystemStatement;
   /** Structured publish output (`publish --check`, `publish --evidence`, `workspace publish --check`), for `--json` consumers such as the VS Code extension. */
+  /** Structured output of `security plan diff`, for `--json` consumers. */
+  planDiff?: import('../pipelines/security-plan.js').PlanDiffReport;
   publish?: import('./publish-contract.js').PublishCheck | import('./publish-contract.js').WorkspacePublishCheck | { runs: import('./publish-contract.js').RunRecord[] };
 }
 

@@ -31,6 +31,7 @@ import { rollupRepo, rollupWorkspace, type WorkspaceRollup } from '../core/works
 import { PROJECT_NAME, WORKSPACE_NAME, type WorkspaceDef } from './central/backend.js';
 import { branchPlan, branchSarif } from './central/branch-routes.js';
 import { z } from 'zod';
+import { formatZodIssues } from '../core/zod-format.js';
 import { PlanStatusError, itemVersion, setItemStatus } from '../pipelines/security-plan.js';
 import { localRegistry, type ProjectRegistry, type ProjectSource } from './project.js';
 import { renderUi } from './ui.js';
@@ -217,10 +218,12 @@ export class Api {
       if (refused) return refused;
       if (scoped) return json(403, { error: `a credential limited to project "${scoped}" cannot define a workspace` });
       let parsed: z.infer<typeof WorkspaceBodySchema>;
+      let body: unknown;
       try {
-        parsed = WorkspaceBodySchema.parse(JSON.parse(req.body ?? ''));
+        body = JSON.parse(req.body ?? '');
+        parsed = WorkspaceBodySchema.parse(body);
       } catch (err) {
-        return json(400, { error: err instanceof z.ZodError ? err.errors.map((e) => `${e.path.join('.') || '(body)'}: ${e.message}`).join('; ') : 'the body is not valid JSON' });
+        return json(400, { error: err instanceof z.ZodError ? formatZodIssues(err, body, '(body)') : 'the body is not valid JSON' });
       }
       const def: WorkspaceDef = { name, ...(parsed.description ? { description: parsed.description } : {}), projects: parsed.projects, updatedAt: new Date().toISOString(), updatedBy: req.identity?.user ?? 'unknown' };
       await store.put(def);

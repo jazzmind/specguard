@@ -65,7 +65,7 @@ export function ship(a: ShipArgs): ShipResult {
   const { stage, skipped } = partitionByScope(changed, a.scope);
   if (stage.length === 0) throw new RemediateSetupError('nothing to commit inside the allowed scope');
   ok(a.git(['add', '--', ...stage], a.wtDir), 'git add');
-  ok(a.git([...identityArgs(a.git, a.wtDir), 'commit', '-m', a.commitMessage], a.wtDir), 'git commit');
+  ok(a.git([...identityArgs(a.git, a.wtDir), 'commit', '--no-verify', '-m', a.commitMessage], a.wtDir), 'git commit');
   const commit = ok(a.git(['rev-parse', 'HEAD'], a.wtDir), 'git rev-parse HEAD');
   const draft = shouldBeDraft(a.verdict);
   const result: ShipResult = { commit, staged: stage, skippedPaths: skipped, pushed: false, draft };
