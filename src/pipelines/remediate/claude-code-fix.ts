@@ -14,6 +14,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 
+import { categorize } from '../../core/finding-taxonomy.js';
+import { customHeadersEnv, labelHeaders, labelsFromEnv, type CallLabels } from '../../core/gateway-labels.js';
 import { untrusted } from '../../core/untrusted.js';
 import { getLlmRuntime, runSpend, addRunSpend } from '../../core/llm-runtime.js';
 import { recordUsage } from '../../core/llm-usage.js';
@@ -48,7 +50,6 @@ export type Spawn = (bin: string, args: string[], opts: { cwd: string; env: Reco
 
 const DEFAULTS = { bin: 'claude', maxTurns: 12, maxBudgetUsd: 1, timeoutMs: 600_000 };
 const NOT_FIXABLE = 'NOT_FIXABLE';
-const LABEL_PREFIX = 'x-specguard-';
 
 /** No shell; output is capped; the child is killed at the timeout. */
 export const defaultSpawn: Spawn = (bin, args, opts) =>
@@ -64,34 +65,6 @@ export const defaultSpawn: Spawn = (bin, args, opts) =>
     child.on('error', (err) => { clearTimeout(timer); resolve({ status: null, stdout, stderr: stderr + String(err.message) }); });
     child.on('close', (status) => { clearTimeout(timer); resolve({ status, stdout, stderr, timedOut }); });
   });
-
-// TODO(merge): replace with gateway-labels.ts (labelHeaders / customHeadersEnv)
-function labelHeaders(labels: Record<string, string | undefined>, prefix: string, extra: Record<string, string> = {}): Record<string, string> {
-  const out: Record<string, string> = {};
-  const put = (name: string, value: string | undefined) => {
-    const n = name.replace(/[^A-Za-z0-9-]/g, '');
-    const v = (value ?? '').replace(/[^\x20-\x7e]/g, '').trim().slice(0, 128);
-    if (n && v) out[n] = v;
-  };
-  for (const [k, v] of Object.entries(extra)) put(k, v);
-  for (const [k, v] of Object.entries(labels)) put(`${prefix}${k.replace(/_/g, '-')}`, v);
-  return out;
-}
-
-// TODO(merge): replace with gateway-labels.ts (labelHeaders / customHeadersEnv)
-function customHeadersEnv(h: Record<string, string>): string {
-  return Object.entries(h).map(([k, v]) => `${k}: ${v}`).join('\n');
-}
-
-/** `SPECGUARD_LLM_LABELS` ("k=v;k=v"). */
-function labelsFromEnv(env: NodeJS.ProcessEnv): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const pair of (env.SPECGUARD_LLM_LABELS ?? '').split(';')) {
-    const i = pair.indexOf('=');
-    if (i > 0) out[pair.slice(0, i).trim()] = pair.slice(i + 1).trim();
-  }
-  return out;
-}
 
 /** The base URL as Claude Code wants it: no trailing slash and no `/v1`. */
 export function claudeBaseUrl(url: string): string {
@@ -147,7 +120,7 @@ function stripUndefined<T extends object>(o: T): Partial<T> {
 export function claudeCodeEnv(
   cfg: ClaudeCodeFixerConfig,
   home: string,
-  opts: { labels?: Record<string, string | undefined>; env?: NodeJS.ProcessEnv } = {},
+  opts: { labels?: CallLabels; env?: NodeJS.ProcessEnv; labelHeaderPrefix?: string } = {},
 ): Record<string, string> {
   const src = opts.env ?? process.env;
   const env: Record<string, string> = {};
@@ -162,8 +135,8 @@ export function claudeCodeEnv(
     env.ANTHROPIC_SMALL_FAST_MODEL = cfg.model;
     env.ANTHROPIC_DEFAULT_HAIKU_MODEL = cfg.model;
   }
-  const labels = { ...labelsFromEnv(src), ...(src.SPECGUARD_RUN_ID ? { run: src.SPECGUARD_RUN_ID } : {}), ...opts.labels, phase: 'fix' };
-  const headers = labelHeaders(labels, LABEL_PREFIX, cfg.extraHeaders);
+  const labels: CallLabels = { ...labelsFromEnv(src), ...opts.labels, phase: 'fix' };
+  const headers = labelHeaders(labels, { prefix: opts.labelHeaderPrefix, static: cfg.extraHeaders });
   if (Object.keys(headers).length) env.ANTHROPIC_CUSTOM_HEADERS = customHeadersEnv(headers);
   env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS = '1';
   env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1';
@@ -207,7 +180,8 @@ export function claudeCodeFixer(config: ClaudeCodeFixerConfig, spawn: Spawn = de
     const abs = path.resolve(ctx.root, issue.path);
     const home = mkdtempSync(path.join(os.tmpdir(), 'sg-claude-'));
     try {
-      const env = claudeCodeEnv(c, home, { labels: { ...ctx.labels, rule: issue.ruleId, severity: issue.severity } });
+      const category = categorize({ detector: 'semgrep', ruleId: issue.ruleId, cwe: issue.cwe, owasp: issue.owasp }).class;
+      const env = claudeCodeEnv(c, home, { labels: { category, ...ctx.labels, rule: issue.ruleId, severity: issue.severity }, labelHeaderPrefix: runtime?.llm.labelHeaderPrefix });
       const res = await spawn(c.bin, args, { cwd: ctx.root, env, timeoutMs: c.timeoutMs });
       const out = parseResult(res.stdout);
       if (out) recordClaudeUsage(runtime?.rootDir ?? ctx.root, c.model ?? 'unknown', out);

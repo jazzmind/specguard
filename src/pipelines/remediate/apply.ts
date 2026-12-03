@@ -8,6 +8,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import type { EcosystemAdapter } from '../../core/ecosystems/index.js';
+import type { CallLabels } from '../../core/gateway-labels.js';
 import { partitionByScope, type ChangeScope } from '../../core/git-scope.js';
 import { RemediateSetupError } from './git.js';
 import type { ChangeType, Exec, FileChange, PlanItem, SastIssue } from './types.js';
@@ -141,7 +142,7 @@ export interface CodeFixContext {
   /** The worktree root the finding path is relative to. */
   root: string;
   /** Gateway labels for this fix (item, run); values are sanitized by the consumer. */
-  labels?: Record<string, string | undefined>;
+  labels?: CallLabels;
   /** Directory for this item's evidence files. */
   evidenceDir?: string;
 }

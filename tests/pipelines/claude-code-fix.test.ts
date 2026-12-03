@@ -65,7 +65,7 @@ describe('claude-code fixer [claude-code-fixer]', () => {
     const src = {
       PATH: '/bin', LANG: 'C', TMPDIR: '/t', HOME: '/real/home', CLAUDECODE: '1', CLAUDE_CODE_OAUTH_TOKEN: 'oauth',
       AWS_ACCESS_KEY_ID: 'a', AWS_SECRET_ACCESS_KEY: 'b', SPECGUARD_TOKEN: 's', OTHER_KEY: 'k', MY_GATEWAY_KEY: 'gw-secret',
-      ANTHROPIC_API_KEY: 'direct', SPECGUARD_LLM_LABELS: 'team=a;bad name=x', SPECGUARD_RUN_ID: 'run-9',
+      ANTHROPIC_API_KEY: 'direct', SPECGUARD_LLM_LABELS: 'repo=r1;team=a;bad name=x', SPECGUARD_RUN_ID: 'run-9',
     };
     const env = claudeCodeEnv({ baseUrl: 'https://gw.example.com/anthropic/v1/', apiKeyEnv: 'MY_GATEWAY_KEY', model: 'sonnet-x', extraHeaders: { 'X-Tenant': 'acme' } }, '/tmp/home', { env: src, labels: { item: 'it-1', rule: 'r.1', severity: 'high' } });
     expect(env.PATH).toBe('/bin');
@@ -86,9 +86,22 @@ describe('claude-code fixer [claude-code-fixer]', () => {
     expect(lines).toContain('x-specguard-severity: high');
     expect(lines).toContain('x-specguard-item: it-1');
     expect(lines).toContain('x-specguard-run: run-9');
-    expect(lines).toContain('x-specguard-team: a');
-    expect(lines).toContain('x-specguard-badname: x');
+    expect(lines).toContain('x-specguard-repo: r1');
+    // Keys outside the label set are ignored, not turned into headers.
+    expect(lines.some((l) => /team|badname/.test(l))).toBe(false);
     expect(lines.every((l) => /^[A-Za-z0-9-]+: [\x20-\x7e]{1,128}$/.test(l))).toBe(true);
+  });
+
+  // [claims: capabilities/security-and-remediation#claude-code-fixer]
+  it('labels the call with the finding category, from cwe or the rule id', async () => {
+    const t = setup('fix');
+    const run = async (i: SastIssue, ctxLabels?: Record<string, string>) => {
+      await claudeCodeFixer({ bin: t.bin })(i, 'export const a = 1;\n', { root: t.root, labels: ctxLabels });
+      return (t.read().env.ANTHROPIC_CUSTOM_HEADERS ?? '').split('\n');
+    };
+    expect(await run({ ...issue, cwe: ['CWE-89'] })).toContain('x-specguard-category: injection');
+    expect(await run({ ...issue, ruleId: 'js.something', cwe: undefined, message: 'm' })).toContain('x-specguard-category: other');
+    expect(await run(issue, { category: 'authz' })).toContain('x-specguard-category: authz');
   });
 
   // [claims: capabilities/security-and-remediation#claude-code-fixer]

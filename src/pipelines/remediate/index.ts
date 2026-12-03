@@ -14,6 +14,9 @@ import type { Advisory, Severity } from '../../core/advisory.js';
 import { SEVERITIES } from '../../core/advisory.js';
 import { detectDependencyAdvisories } from '../../core/ecosystems/index.js';
 import { defaultRunner } from '../../core/ecosystems/types.js';
+import type { CallLabels } from '../../core/gateway-labels.js';
+import { categorize } from '../../core/finding-taxonomy.js';
+import { withLlmLabels } from '../../core/llm-runtime.js';
 import { ExitCode, RemediateExit } from '../../core/exit-codes.js';
 import { emptyResult, type PipelineResult, type RemediateConfig, type SpecGuardConfig } from '../../core/types.js';
 import { sast } from '../security.js';
@@ -288,7 +291,21 @@ interface ItemCtx {
   blockedFindingKeys: ReadonlySet<string>;
 }
 
-async function processItem(c: ItemCtx): Promise<ItemReport> {
+/** Labels for the AI calls made while one item is applied and verified (the gateway sees them as headers). */
+export function itemLabels(item: PlanItem, runId: string): CallLabels {
+  const slug = item.branch.slice(item.branch.lastIndexOf('/') + 1);
+  const issue = item.issue;
+  const category = issue
+    ? categorize({ detector: 'semgrep', ruleId: issue.ruleId, cwe: issue.cwe, owasp: issue.owasp }).class
+    : 'vulnerable-dependency';
+  return { phase: 'fix', run: runId, rule: issue?.ruleId ?? item.advisories[0]?.id, category, severity: issue?.severity ?? item.advisories[0]?.severity, item: slug };
+}
+
+function processItem(c: ItemCtx): Promise<ItemReport> {
+  return withLlmLabels(itemLabels(c.item, c.runId), () => processItemLabeled(c));
+}
+
+async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
   const { item, deps, cfg, opts } = c;
   const slug = item.branch.slice(item.branch.lastIndexOf('/') + 1);
   const itemDir = path.join(c.evidenceDir, slug);
