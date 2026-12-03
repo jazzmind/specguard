@@ -1,6 +1,7 @@
+import { spawn } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  attachFilteredWatcher, clearGlobCache, createBurstCollector, createWarmer, armChildTimeout,
+  runAutoDocsBurst, AUTO_DOCS_MAX_SPECS, killProcessTree, attachFilteredWatcher, clearGlobCache, createBurstCollector, createWarmer, armChildTimeout,
   createRefreshScheduler, DEFAULT_WATCH_EXCLUDE, enabledGlobs, isExcludedPath, mapLimit, canSkipWarm,
   REFRESH_DEBOUNCE_MS, WARM_CONCURRENCY,
 } from './refresh-control.js';
@@ -238,5 +239,112 @@ describe('burst collector', () => {
     expect(run).toHaveBeenCalledTimes(1);
     expect(run.mock.calls[0]![0]).toHaveLength(220);
     b.dispose();
+  });
+});
+
+// [claims: capabilities/integration-surfaces#extension-refresh-throttle]
+describe('auto-docs burst', () => {
+  const mk = (codes: (args: string[]) => number = () => 0) => {
+    const calls: string[][] = []; const logs: Array<[string, string]> = []; const notes: string[] = [];
+    let active = 0; let max = 0;
+    const deps = {
+      runCli: async (args: string[]) => { calls.push(args); active++; max = Math.max(max, active); await new Promise((r) => setTimeout(r, 1)); active--; return codes(args); },
+      log: (s: string, m: string) => { logs.push([s, m]); },
+      notify: (m: string) => { notes.push(m); },
+    };
+    return { deps, calls, logs, notes, max: () => max };
+  };
+  const specs = (n: number) => Array.from({ length: n }, (_, i) => `specs/capabilities/c${i}.md`);
+
+  it('2 specs run `docs --spec <key>` twice, at most 2 at once, and log pass', async () => {
+    const m = mk();
+    await runAutoDocsBurst(specs(2), m.deps);
+    expect(m.calls).toEqual([['docs', '--spec', 'capabilities/c0'], ['docs', '--spec', 'capabilities/c1']]);
+    expect(m.logs).toEqual([['pass', 'auto-generated for 2 specs']]);
+  });
+
+  it('never runs a bare `docs` and keeps to the concurrency limit', async () => {
+    const m = mk();
+    await runAutoDocsBurst(specs(AUTO_DOCS_MAX_SPECS), m.deps);
+    expect(m.calls.every((c) => c[1] === '--spec')).toBe(true);
+    expect(m.max()).toBeLessThanOrEqual(2);
+  });
+
+  it('30 specs are skipped with a notice that suggests --all', async () => {
+    const m = mk();
+    await runAutoDocsBurst(specs(30), m.deps);
+    expect(m.calls).toHaveLength(0);
+    expect(m.notes[0]).toContain('docs --all');
+    expect(m.logs[0]![0]).toBe('info');
+  });
+
+  it('a non-zero exit logs fail with the count, never pass', async () => {
+    const m = mk((a) => (a[2] === 'capabilities/c1' ? 1 : 0));
+    await runAutoDocsBurst(specs(3), m.deps);
+    expect(m.logs).toEqual([['fail', 'auto-docs failed for 1 of 3 specs']]);
+  });
+});
+
+// [claims: capabilities/integration-surfaces#extension-refresh-throttle]
+describe('warmer signature race', () => {
+  it('a signature change during a resolve, or a force, chains a new resolve instead of joining', async () => {
+    let sig = 'a';
+    const gate: Array<() => void> = [];
+    const resolve = vi.fn(() => new Promise<void>((r) => { gate.push(r); }));
+    const w = createWarmer({ resolve, signature: () => sig, now: () => 0 });
+    const first = w.warm(['/f']);
+    await Promise.resolve();
+    expect(resolve).toHaveBeenCalledTimes(1);
+    const same = w.warm(['/f']);            // same signature: joins
+    await Promise.resolve();
+    expect(resolve).toHaveBeenCalledTimes(1);
+    sig = 'b';
+    const changed = w.warm(['/f']);         // changed: chained after the first
+    gate[0]!(); await first; await same;
+    await new Promise((r) => setTimeout(r, 0));
+    expect(resolve).toHaveBeenCalledTimes(2);
+    gate[1]!(); await changed;
+    const forced = w.warm(['/f'], { force: true });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(resolve).toHaveBeenCalledTimes(3);
+    gate[2]!(); await forced;
+    // the entry holds the signature taken before the resolve, so an unchanged signature now skips
+    await w.warm(['/f']);
+    expect(resolve).toHaveBeenCalledTimes(3);
+  });
+});
+
+// [claims: capabilities/integration-surfaces#extension-refresh-throttle]
+describe('matcher bounds', () => {
+  it('matches a long path in full, and a many-star segment in bounded time', () => {
+    const deep = '/' + 'd/'.repeat(800) + 'specs/x.md';
+    expect(deep.length).toBeGreaterThan(1024);
+    expect(isExcludedPath('/specs/' + 'd/'.repeat(800) + 'node_modules/x.md', ['**/node_modules/**'])).toBe(true);
+    expect(isExcludedPath(deep, ['/d/**/specs/*.md'])).toBe(true);
+    const seg = 'a'.repeat(100);
+    const t0 = Date.now();
+    for (let i = 0; i < 200; i++) isExcludedPath(`/w/${seg}/specs/x.md`, ['**/*a*a*a*a*a*a*b/**']);
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(isExcludedPath(`/w/${seg}b/x.md`, ['**/*a*a*a*a*a*a*b/**'])).toBe(true);
+  });
+});
+
+// [claims: capabilities/integration-surfaces#extension-refresh-throttle]
+describe.skipIf(process.platform === 'win32')('killProcessTree', () => {
+  it('a grandchild does not survive the group kill', async () => {
+    const child = spawn('sh', ['-c', 'sleep 60 & echo $!; wait'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const gpid = await new Promise<number>((res) => { child.stdout!.once('data', (d: Buffer) => res(Number(d.toString().trim()))); });
+    expect(() => process.kill(gpid, 0)).not.toThrow();
+    const closed = new Promise((r) => child.on('close', r));
+    killProcessTree(child, 'SIGTERM');
+    await closed;
+    await new Promise((r) => setTimeout(r, 100));
+    expect(() => process.kill(gpid, 0)).toThrow();
+  });
+
+  it('piping still works for a detached child', async () => {
+    const child = spawn('sh', ['-c', 'echo hi'], { detached: true });
+    const out = await new Promise<string>((res) => { let b = ''; child.stdout.on('data', (d: Buffer) => { b += d; }); child.on('close', () => res(b)); });
+    expect(out.trim()).toBe('hi');
   });
 });

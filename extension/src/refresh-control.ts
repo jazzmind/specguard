@@ -5,6 +5,7 @@
  *
  * Spec: specs/capabilities/integration-surfaces.md
  */
+import { spawn } from 'node:child_process';
 
 /** Quiet period after the last watcher event before a refresh starts (trailing edge). */
 export const REFRESH_DEBOUNCE_MS = 2_000;
@@ -85,8 +86,6 @@ export function createRefreshScheduler(
   };
 }
 
-/** Longest path (in characters) that is matched; a longer one is matched on its tail. Bounds the work per event. */
-export const MAX_MATCH_PATH_LENGTH = 1024;
 /** Most alternatives a `{a,b}` brace group may expand to; a pattern over the cap is treated as bad. */
 const MAX_BRACE_EXPANSIONS = 64;
 /** Most characters of one glob; a longer one is treated as bad. */
@@ -121,40 +120,71 @@ function expandBraces(glob: string): string[] {
   return out;
 }
 
-/** One non-`**` path segment as a RegExp. Segments never contain `/`, so no construct here can match one. */
-function segmentToRegExp(seg: string, flags: string): RegExp {
-  let re = '';
+type Tok = { t: 'lit'; c: string } | { t: 'any' } | { t: 'star' } | { t: 'set'; neg: boolean; items: Array<string | [string, string]> };
+
+/** One non-`**` path segment as wildcard tokens (`*`, `?`, `[a-z]`, literals). Segments never contain `/`. */
+function tokenizeSegment(seg: string, ci: boolean): Tok[] {
+  const lc = (c: string): string => (ci ? c.toLowerCase() : c);
+  const toks: Tok[] = [];
   for (let i = 0; i < seg.length; i++) {
     const c = seg[i]!;
-    if (c === '*') { while (seg[i + 1] === '*') i++; re += '[^/]*'; }
-    else if (c === '?') re += '[^/]';
+    if (c === '*') { if (toks[toks.length - 1]?.t !== 'star') toks.push({ t: 'star' }); }
+    else if (c === '?') toks.push({ t: 'any' });
     else if (c === '[') {
       const end = seg.indexOf(']', i + 2);
-      if (end < 0) re += '\\[';
-      else {
-        const body = seg.slice(i + 1, end).replace(/^[!^]/, '^').replace(/\\/g, '\\\\').replace(/\//g, '');
-        re += `[${body}]`;
-        i = end;
+      if (end < 0) { toks.push({ t: 'lit', c: lc(c) }); continue; }
+      let body = seg.slice(i + 1, end);
+      let neg = false;
+      if (body[0] === '!' || body[0] === '^') { neg = true; body = body.slice(1); }
+      const items: Array<string | [string, string]> = [];
+      for (let k = 0; k < body.length; k++) {
+        if (body[k + 1] === '-' && k + 2 < body.length) { items.push([lc(body[k]!), lc(body[k + 2]!)]); k += 2; } else items.push(lc(body[k]!));
       }
-    } else re += c.replace(/[.+^${}()|\\/]/g, '\\$&');
+      toks.push({ t: 'set', neg, items });
+      i = end;
+    } else toks.push({ t: 'lit', c: lc(c) });
   }
-  return new RegExp(`^${re}$`, flags);
+  return toks;
 }
 
-type Segment = '**' | RegExp;
+function tokMatches(tok: Tok, ch: string): boolean {
+  if (tok.t === 'lit') return tok.c === ch;
+  if (tok.t === 'any') return true;
+  if (tok.t === 'set') {
+    const hit = tok.items.some((it) => (typeof it === 'string' ? it === ch : ch >= it[0] && ch <= it[1]));
+    return hit !== tok.neg;
+  }
+  return false;
+}
+
+/** Two-pointer wildcard match with single-star backtracking: O(text x pattern), never exponential. */
+function matchTokens(toks: readonly Tok[], text: string): boolean {
+  let p = 0; let i = 0; let starP = -1; let starI = 0;
+  while (i < text.length) {
+    const tok = toks[p];
+    if (tok && tok.t === 'star') { starP = p++; starI = i; }
+    else if (tok && tokMatches(tok, text[i]!)) { p++; i++; }
+    else if (starP >= 0) { p = starP + 1; i = ++starI; }
+    else return false;
+  }
+  while (toks[p]?.t === 'star') p++;
+  return p === toks.length;
+}
+
+type Segment = '**' | Tok[];
 
 /** The pattern as path segments, with runs of `**` collapsed to one, so matching cannot backtrack exponentially. */
-function compileSegments(glob: string, flags: string): Segment[] {
+function compileSegments(glob: string, ci: boolean): Segment[] {
   const parts = glob.replace(/\\/g, '/').split('/');
   const out: Segment[] = [];
   for (const p of parts) {
-    if (p === '**') { if (out[out.length - 1] !== '**') out.push('**'); } else out.push(segmentToRegExp(p, flags));
+    if (p === '**') { if (out[out.length - 1] !== '**') out.push('**'); } else out.push(tokenizeSegment(p, ci));
   }
   return out;
 }
 
 /** Match `segs` against path segments: `**` matches zero or more whole segments. Memoised, so O(pattern x path). */
-function matchSegments(segs: readonly Segment[], parts: readonly string[]): boolean {
+function matchSegments(segs: readonly Segment[], parts: readonly string[], ci: boolean): boolean {
   const memo = new Map<number, boolean>();
   const go = (i: number, j: number): boolean => {
     if (i === segs.length) return j === parts.length;
@@ -165,7 +195,7 @@ function matchSegments(segs: readonly Segment[], parts: readonly string[]): bool
     let r: boolean;
     if (seg === '**') {
       r = go(i + 1, j) || (j < parts.length && go(i, j + 1));
-    } else r = j < parts.length && seg.test(parts[j]!) && go(i + 1, j + 1);
+    } else r = j < parts.length && matchTokens(seg, ci ? parts[j]!.toLowerCase() : parts[j]!) && go(i + 1, j + 1);
     memo.set(key, r);
     return r;
   };
@@ -181,24 +211,18 @@ export interface CompiledGlob { test(file: string): boolean }
  */
 export function compileGlob(glob: string, caseInsensitive = false): CompiledGlob {
   if (glob.length > MAX_GLOB_LENGTH) throw new Error('pattern too long');
-  const flags = caseInsensitive ? 'i' : '';
   const anchored = glob.startsWith('/') || glob.startsWith('\\') || /^[A-Za-z]:/.test(glob) || glob.startsWith('**');
   const alts = expandBraces(glob).map((g) => {
-    const segs = compileSegments(g, flags);
+    const segs = compileSegments(g, caseInsensitive);
     return anchored ? segs : (['**', ...segs] as Segment[]);
   });
   return {
     test(file: string): boolean {
       const p = file.replace(/\\/g, '/');
-      const parts = (p.length > MAX_MATCH_PATH_LENGTH ? p.slice(-MAX_MATCH_PATH_LENGTH) : p).split('/');
-      return alts.some((segs) => matchSegments(segs, parts));
+      const parts = p.split('/');
+      return alts.some((segs) => matchSegments(segs, parts, caseInsensitive));
     },
   };
-}
-
-/** Kept for callers that want a RegExp; the matcher itself uses segments. A glob with no `/` or `**` only. */
-export function globToRegExp(glob: string): RegExp {
-  return segmentToRegExp(glob, '');
 }
 
 export interface MatchOptions {
@@ -251,18 +275,38 @@ export function attachFilteredWatcher<U extends { fsPath: string }>(w: WatcherLi
 }
 
 /**
- * Kill a child that outlives `timeoutMs` (SIGTERM, then SIGKILL) and call `onTimeout`, so one hung CLI cannot block
- * every later refresh. Returns a function that disarms it when the child exits.
+ * Signal a child and everything it started. POSIX: the child must have been spawned `detached` (its own process
+ * group), and the group `-pid` is signalled. Windows: `taskkill /T /F`. Without a pid, or when the group signal
+ * fails, falls back to `child.kill`.
  */
-export function armChildTimeout(child: { kill(signal?: NodeJS.Signals): unknown }, timeoutMs: number, onTimeout: () => void, killGraceMs = 2_000): () => void {
+export function killProcessTree(child: { pid?: number; kill(signal?: NodeJS.Signals): unknown }, signal: NodeJS.Signals): void {
+  const pid = child.pid;
+  try {
+    if (pid && process.platform === 'win32') {
+      const k = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      k.on('error', () => { try { child.kill(signal); } catch { /* gone */ } });
+      return;
+    }
+    if (pid) { process.kill(-pid, signal); return; }
+  } catch { /* fall through to the plain kill */ }
+  try { child.kill(signal); } catch { /* already gone */ }
+}
+
+/**
+ * Kill a child that outlives `timeoutMs` (SIGTERM, then SIGKILL) and call `onTimeout`, so one hung CLI cannot block
+ * every later refresh. With `tree`, the whole process tree is killed (see `killProcessTree`). Returns a function that
+ * disarms it, including the pending SIGKILL, when the child exits.
+ */
+export function armChildTimeout(child: { pid?: number; kill(signal?: NodeJS.Signals): unknown }, timeoutMs: number, onTimeout: () => void, killGraceMs = 2_000, tree = false): () => void {
   let kill9: ReturnType<typeof setTimeout> | undefined;
+  const send = (sig: NodeJS.Signals): void => { if (tree) killProcessTree(child, sig); else { try { child.kill(sig); } catch { /* already gone */ } } };
   const t = setTimeout(() => {
-    try { child.kill('SIGTERM'); } catch { /* already gone */ }
-    kill9 = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* already gone */ } }, killGraceMs);
+    send('SIGTERM');
+    kill9 = setTimeout(() => send('SIGKILL'), killGraceMs);
     kill9.unref?.();
     onTimeout();
   }, timeoutMs);
-  return () => { clearTimeout(t); };
+  return () => { clearTimeout(t); if (kill9) clearTimeout(kill9); };
 }
 
 /** The patterns whose value is `true` in a `files.watcherExclude`-shaped object. */
@@ -310,13 +354,19 @@ export function createWarmer(o: {
 }): Warmer {
   const now = o.now ?? Date.now;
   const done = new Map<string, { at: number; sig: string }>();
-  const inflight = new Map<string, Promise<void>>();
+  const inflight = new Map<string, { promise: Promise<void>; sig: string }>();
   const one = (folder: string, force: boolean): Promise<void> => {
+    // The signature is taken before the resolve starts: a change during the resolve must trigger another one.
+    const sig = o.signature(folder);
     const running = inflight.get(folder);
-    if (running) return running;
-    if (!force && canSkipWarm(done.get(folder), o.signature(folder), now(), o.freshMs)) return Promise.resolve();
-    const p = o.resolve(folder).then(() => { done.set(folder, { at: now(), sig: o.signature(folder) }); }).finally(() => { inflight.delete(folder); });
-    inflight.set(folder, p);
+    if (running && !force && running.sig === sig) return running.promise;
+    if (!running && !force && canSkipWarm(done.get(folder), sig, now(), o.freshMs)) return Promise.resolve();
+    const start = (): Promise<void> => o.resolve(folder).then(() => { done.set(folder, { at: now(), sig }); });
+    // A forced call, or a changed signature, chains a new resolve after the one in flight instead of joining it.
+    const p: Promise<void> = (running ? running.promise.catch(() => undefined).then(start) : start());
+    const entry = { promise: p, sig };
+    inflight.set(folder, entry);
+    void p.then(() => undefined, () => undefined).then(() => { if (inflight.get(folder) === entry) inflight.delete(folder); });
     return p;
   };
   return {
@@ -338,4 +388,45 @@ export function createBurstCollector<T>(run: (items: T[]) => Promise<void>, opts
     if (items.length > 0) await run(items);
   }, opts);
   return { add(item: T): void { pending.add(item); scheduler.request(); }, dispose(): void { pending.clear(); scheduler.dispose(); } };
+}
+
+/** Most specs one auto-docs burst regenerates; above it the run is skipped with a notice. */
+export const AUTO_DOCS_MAX_SPECS = 20;
+/** Auto-docs CLI runs at once. */
+export const AUTO_DOCS_CONCURRENCY = 2;
+
+/** The spec key (`a/b`) of a spec path under `specs/`, or undefined. */
+export function specKeyOf(specRel: string): string | undefined {
+  const m = specRel.match(/specs[/\\](.+)\.md$/i);
+  return m ? m[1]!.replace(/\\/g, '/') : undefined;
+}
+
+/**
+ * Regenerate docs for a burst of changed specs: `docs --spec <key>` per spec (the CLI refuses a bare `docs`), at most
+ * `AUTO_DOCS_CONCURRENCY` at a time. Above `AUTO_DOCS_MAX_SPECS` nothing runs and a notice suggests `docs --all`.
+ * Logs `pass` only when every run exits 0, else `fail` with the count.
+ */
+export async function runAutoDocsBurst(specRels: readonly string[], deps: {
+  runCli: (args: string[]) => Promise<number>;
+  log: (status: 'pass' | 'fail' | 'info', message: string) => void;
+  notify?: (message: string) => void;
+}): Promise<void> {
+  const keys = [...new Set(specRels.map(specKeyOf).filter((k): k is string => Boolean(k)))];
+  if (keys.length === 0) return;
+  if (keys.length > AUTO_DOCS_MAX_SPECS) {
+    const msg = `${keys.length} specs changed at once: auto-docs skipped. Run \`specguard docs --all\` to regenerate.`;
+    deps.log('info', msg);
+    deps.notify?.(msg);
+    return;
+  }
+  let failed = 0;
+  try {
+    await mapLimit(keys, AUTO_DOCS_CONCURRENCY, async (k) => {
+      let code = 1;
+      try { code = await deps.runCli(['docs', '--spec', k]); } catch { code = 1; }
+      if (code !== 0) failed++;
+    });
+  } catch { failed = failed || 1; }
+  if (failed === 0) deps.log('pass', `auto-generated for ${keys.length === 1 ? keys[0] : `${keys.length} specs`}`);
+  else deps.log('fail', `auto-docs failed for ${failed} of ${keys.length} spec${keys.length === 1 ? '' : 's'}`);
 }

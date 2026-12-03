@@ -4,7 +4,7 @@ import { settingsLayers, aiCredential, saveSettings, setAiCredential } from '../
 import { providerKeyOptional } from '../settings-model.js';
 import { collectOutputs } from '../output-inventory.js';
 import * as vscode from 'vscode';
-import { attachFilteredWatcher, createBurstCollector, createRefreshScheduler } from '../refresh-control.js';
+import { attachFilteredWatcher, createBurstCollector, createRefreshScheduler, runAutoDocsBurst } from '../refresh-control.js';
 import { isWatchExcluded } from '../watch-filter.js';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -34,8 +34,8 @@ export class DashboardHost {
   private activityWatcher?: fs.FSWatcher;
   private driftTimer?: ReturnType<typeof setTimeout>;
   private readonly refreshScheduler = createRefreshScheduler(() => this.refresh());
-  /** One spec: docs for it. A burst: one run over everything. */
-  private readonly autoDocsBurst = createBurstCollector<string>((specs) => this._runAutoDocs(specs.length === 1 ? specs[0] : undefined), { debounceMs: 3_000 });
+  /** One run per burst: `docs --spec <key>` for each changed spec. */
+  private readonly autoDocsBurst = createBurstCollector<string>((specs) => this._runAutoDocs(specs), { debounceMs: 3_000 });
   private activityLog: ActivityLogService;
   private lastActivityCount = 0;
   /** Last drift exit code, to suppress duplicate activity log entries. */
@@ -596,22 +596,14 @@ export class DashboardHost {
     this.autoDocsBurst.add(specRel);
   }
 
-  private async _runAutoDocs(specRel?: string): Promise<void> {
-    let specKey: string | undefined;
-    if (specRel) {
-      const match = specRel.match(/specs[/\\](.+)\.md$/i);
-      if (!match) return;
-      specKey = match[1]!.replace(/\\/g, '/');
-    }
-    try {
-      const cli = await resolveCliPath(this.workspaceRoot);
-      const h = spawnCli(cli, specKey ? ['docs', '--spec', specKey] : ['docs'], this.workspaceRoot, () => { /* suppress */ });
-      await h.promise;
-      this.activityLog.append({ pipeline: 'docs', status: 'pass', source: 'extension', message: `auto-generated for ${specKey ?? 'changed specs'}` });
-      this._pushActivityLog();
-    } catch {
-      // Auto-docs is best-effort
-    }
+  private async _runAutoDocs(specRels: string[]): Promise<void> {
+    let cli: string;
+    try { cli = await resolveCliPath(this.workspaceRoot); } catch { return; }
+    await runAutoDocsBurst(specRels, {
+      runCli: (args) => spawnCli(cli, args, this.workspaceRoot, () => { /* suppress */ }).promise,
+      log: (status, message) => { this.activityLog.append({ pipeline: 'docs', status, source: 'extension', message }); this._pushActivityLog(); },
+      notify: (message) => { void vscode.window.showInformationMessage(`SpecGuard: ${message}`); },
+    });
   }
 
   // ---------------------------------------------------------------------------
