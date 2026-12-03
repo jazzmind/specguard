@@ -15,6 +15,7 @@ import { runTestRun } from '../../src/pipelines/test-run.js';
 import { addFreeShippingClaim, approveShop, gitCommit, writeShopCode } from '../helpers/change-fixture.js';
 import { NOW, claudeEdit, e2eRepo, green, red, startChange, writeShippingTest } from '../helpers/e2e-protocol.js';
 import type { TmpRepo } from '../helpers/repo.js';
+import { E2E_CEILING_MS, E2E_P95_CEILING_MS, expectWithinBaseline, percentile, sampleAgainstBaseline } from '../helpers/timing.js';
 
 const LCOV = 'SF:src/shop/cart.ts\nDA:1,3\nDA:2,1\nend_of_record\nSF:src/core/awards.ts\nDA:1,1\nend_of_record\n';
 const PERSON = { agent: false, tty: true };
@@ -91,7 +92,7 @@ describe('the change protocol and the proof statement [spec-first-changes]', () 
 
 describe('the hook stays fast with a change open and red recorded [spec-first-changes]', () => {
   // [claims: capabilities/spec-first-changes#e2e-hook-latency]
-  it('answers from the cached index well inside the budget, for allow and deny alike', async () => {
+  it('answers from the cached index within a bounded multiple of bare node start-up, for allow and deny alike', async () => {
     const repo = await e2eRepo({ shop: 'enforce' });
     const id = await startChange(repo);
     addFreeShippingClaim(repo);
@@ -101,14 +102,10 @@ describe('the hook stays fast with a change open and red recorded [spec-first-ch
 
     const warm = claudeEdit(repo, 'src/shop/cart.ts');
     expect(warm.code).toBe('ALLOW_CHANGE');
-    const times: number[] = [];
-    for (let i = 0; i < 30; i += 1) times.push(claudeEdit(repo, i % 2 === 0 ? 'src/shop/cart.ts' : 'src/auth/login.ts').ran.ms);
-    times.sort((a, b) => a - b);
-    const p50 = times[15]!;
-    const p95 = times[28]!;
-    process.stdout.write(`hook latency: index rebuild ${Math.round(warm.ran.ms)} ms; warm over 30 spawned runs p50 ${Math.round(p50)} ms, p95 ${Math.round(p95)} ms\n`);
-    // a spawned node process, so the budget has room for machine load; the in-process decision is far below it
-    expect(p50, `p50 ${p50}`).toBeLessThan(200);
-    expect(p95, `p95 ${p95}`).toBeLessThan(500);
+    let i = 0;
+    const series = sampleAgainstBaseline(30, () => claudeEdit(repo, i++ % 2 === 0 ? 'src/shop/cart.ts' : 'src/auth/login.ts').ran.ms);
+    const ms = (n: number): number => Math.round(n);
+    process.stdout.write(`hook latency: index rebuild ${ms(warm.ran.ms)} ms; warm over 30 spawned runs p50 ${ms(percentile(series.hook, 50))} ms, p95 ${ms(percentile(series.hook, 95))} ms; bare node p50 ${ms(percentile(series.baseline, 50))} ms, p95 ${ms(percentile(series.baseline, 95))} ms\n`);
+    expectWithinBaseline(series, { ceilingP50Ms: E2E_CEILING_MS, p95: { ceilingMs: E2E_P95_CEILING_MS } });
   }, 120_000);
 });
