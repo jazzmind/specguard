@@ -10,7 +10,7 @@
  */
 import type { Severity } from '../core/advisory.js';
 import { ExitCode } from '../core/exit-codes.js';
-import { canTransition, type FixEvidence, type ItemStatus, type PlanItem, type RemediationPlan } from '../core/remediation-schema.js';
+import { canTransition, isSecretsItem, secretFiles, type FixEvidence, type ItemStatus, type PlanItem, type RemediationPlan } from '../core/remediation-schema.js';
 import type { PipelineResult, SpecGuardConfig } from '../core/types.js';
 import { emptyResult } from '../core/types.js';
 import { findingIdsByKey, linkKeyForPlanItem } from './remediate/finding-links.js';
@@ -73,6 +73,11 @@ export function remediationId(item: PlanItem): string | undefined {
   const f = item.findings[0];
   if (!f) return undefined;
   return item.type === 'code' ? `semgrep:${f.ruleId ?? ''}@${f.file ?? ''}` : f.id;
+}
+
+/** Every remediation id of an item's findings (an item may group several findings); a code id carries its line, as two findings of one rule in one file are different items. */
+export function remediationIds(item: PlanItem): string[] {
+  return item.findings.flatMap((f) => (item.type === 'code' ? [`semgrep:${f.ruleId ?? ''}@${f.file ?? ''}${f.line ? `:${f.line}` : ''}`] : f.id ? [f.id] : []));
 }
 
 /** `origin`'s URL, or undefined when git cannot read it. A failure here must not stop the fix. */
@@ -142,11 +147,13 @@ export async function runSecurityFix(
     return result;
   }
   const fromPlugin = (i: PlanItem): boolean => (i.findings[0] as { detector?: string } | undefined)?.detector === 'plugin';
-  const fixable = (i: PlanItem): boolean => FIXABLE.includes(i.type) && !fromPlugin(i);
+  const secretPaths = secretFiles(plan);
+  const onSecretFile = (i: PlanItem): boolean => i.type === 'code' && i.findings.some((f) => f.file !== undefined && secretPaths.has(f.file));
+  const fixable = (i: PlanItem): boolean => FIXABLE.includes(i.type) && !fromPlugin(i) && !isSecretsItem(i) && !onSecretFile(i);
   const selected = chosen.filter((i) => fixable(i) && (i.status === 'open' || i.status === 'planned') && (!opts.triaged || isTriagedFixable(i)));
   for (const i of chosen) {
     if (fixable(i)) continue;
-    log(`[skip] ${i.id}: ${i.type === 'spec' ? 'a spec-level finding is fixed by changing the spec; then `security plan set-status`' : fromPlugin(i) ? 'found by a plugin detector, which reports but does not patch; fix it by hand, then `security plan set-status`' : 'a secret needs rotation by a person; it is reported, never patched'}`);
+    log(`[skip] ${i.id}: ${i.type === 'spec' ? 'a spec-level finding is fixed by changing the spec; then `security plan set-status`' : fromPlugin(i) ? 'found by a plugin detector, which reports but does not patch; fix it by hand, then `security plan set-status`' : onSecretFile(i) && !isSecretsItem(i) ? 'the file also holds a secret finding; a code fix there is refused until the secret is rotated by a person' : 'a secret needs rotation by a person; it is reported, never patched'}`);
     result.skipped += 1;
   }
   if (selected.length === 0) {
@@ -177,6 +184,8 @@ export async function runSecurityFix(
       config,
       {
         advisory: only,
+        // `--item` (and `--triaged`) name what to fix: only the selected items' findings are planned, not every other finding at the threshold.
+        ...(opts.item || opts.triaged ? { onlyIds: selected.flatMap(remediationIds) } : {}),
         minSeverity: lowest,
         allowMajor: opts.allowMajor,
         ledger: opts.ledger,

@@ -38,7 +38,7 @@ describe('itemLabels', () => {
   it('names the phase, rule, category, severity and item, and reaches AI calls in scope', () => {
     const item = { branch: 'specguard-remediate/js-sql', changeType: 'code', issue, advisories: [] } as unknown as PlanItem;
     const l = itemLabels(item, 'run-1');
-    expect(l).toEqual({ phase: 'fix', run: 'run-1', rule: 'js.sql-injection', category: 'injection', severity: 'high', item: 'js-sql' });
+    expect(l).toEqual({ phase: 'fix', run: 'run-1', remediation: 'run-1', rule: 'js.sql-injection', category: 'injection', severity: 'high', item: 'js-sql' });
     expect(withLlmLabels(l, () => currentLlmLabels())).toMatchObject({ category: 'injection', phase: 'fix' });
     const dep = { branch: 'x/dep-1', changeType: 'dependency', advisories: [{ id: 'GHSA-1', severity: 'moderate' }] } as unknown as PlanItem;
     expect(itemLabels(dep, 'r')).toMatchObject({ rule: 'GHSA-1', category: 'vulnerable-dependency', severity: 'moderate' });

@@ -30,6 +30,7 @@
  * when `--with-sast` is requested AND the SAST scan returns real findings, i.e.
  * a concrete, machine-detected problem in the source.
  */
+import { statSync } from 'node:fs';
 import path from 'node:path';
 
 import type {
@@ -48,6 +49,7 @@ import { claimsBlock } from './forward-generate.js';
 import { parseSpecContent, loadAllSpecs, extractSection } from '../core/spec-parser.js';
 import { llmGenerateText } from '../core/llm.js';
 import { untrustedRepoMode } from '../core/fixer-trust.js';
+import type { SemgrepConfigEntry } from '../core/semgrep-config.js';
 import { normalizeCwe, normalizeOwasp } from '../core/finding-taxonomy.js';
 import { resolveProfile, type LanguageProfile } from '../core/language-profiles.js';
 import { runContainer } from '../adapters/docker.js';
@@ -243,18 +245,28 @@ function stripFences(text: string): string {
  * unavailable, or the invocation fails, it returns `{ findings: [], ok: false }`.
  */
 export const sast = {
-  async run(targetDir: string, rulesDir?: string, opts: { disableNosem?: boolean } = {}): Promise<SastResult> {
+  async run(targetDir: string, rulesDir?: string, opts: { disableNosem?: boolean; configs?: SemgrepConfigEntry[] } = {}): Promise<SastResult> {
     try {
       // `--disable-nosem`: a `nosemgrep` comment in the (untrusted) repository must not hide a finding from a re-scan.
       const args: string[] = ['semgrep', '--json', ...(opts.disableNosem ? ['--disable-nosem'] : [])];
-      if (rulesDir) {
+      const volumes = [{ host: targetDir, container: '/src', mode: 'ro' as const }];
+      if (opts.configs?.length) {
+        opts.configs.forEach((c, i) => {
+          if (c.kind === 'registry') {
+            args.push('--config', c.value);
+            return;
+          }
+          const isDir = statSync(c.host).isDirectory();
+          const container = isDir ? `/cfg/${i}` : `/cfg/${i}/${path.basename(c.host)}`;
+          volumes.push({ host: c.host, container, mode: 'ro' as const });
+          args.push('--config', container);
+        });
+      } else if (rulesDir) {
         args.push('--config', '/rules', '--config', 'p/owasp-top-ten');
       } else {
         args.push('--config', 'auto');
       }
       args.push('/src');
-
-      const volumes = [{ host: targetDir, container: '/src', mode: 'ro' as const }];
       if (rulesDir) {
         volumes.push({ host: rulesDir, container: '/rules', mode: 'ro' as const });
       }

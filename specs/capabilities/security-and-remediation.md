@@ -34,6 +34,7 @@ sources:
   - "src/core/finding-diff.ts"
   - "src/pipelines/remediate/rescan.ts"
   - "src/pipelines/security-triage.ts"
+  - "src/core/semgrep-config.ts"
 tests:
   - "tests/pipelines/security.test.ts"
   - "tests/core/finding-taxonomy.test.ts"
@@ -56,6 +57,7 @@ tests:
   - "tests/core/fixer-trust.test.ts"
   - "tests/core/harden2.test.ts"
   - "tests/pipelines/harden2.test.ts"
+  - "tests/pipelines/h-e2e-bugs.test.ts"
 docs:
   - "README.md"
   - "docs/guide/reference/security-and-remediation.md"
@@ -81,6 +83,7 @@ history:
   - 2026-12-03-llm-triage-before-fixing
   - 2026-12-03-harden-the-agent-fixer-untrusted-reposit
   - 2026-12-03-second-hardening-pass-env-files-in-repo
+  - 2026-12-03-fixes-from-the-first-end-to-end-harness
 ---
 
 # Security Scanning and Remediation
@@ -126,6 +129,13 @@ This capability finds security problems in code, dependencies, secrets and the s
 - [ ] `security fix` attaches `evidence` to the `fixed` status change of a plan item (`runId`, `branch`, `commit`, `verdict`, `testsBefore`, `testsAfter`, `findingDelta`, `report`: the path of the remediation evidence JSON); the field is optional, so plans written before it still validate and the schema stays version 1. With `--verify` an item moves on to `verified` only when the verdict is PRESERVED, the target is gone, no new finding appeared, Semgrep and gitleaks (or, for a dependency, the advisory detector) ran, and at least one test was selected for the change; otherwise it stays `fixed` and the note says why. Without `--verify` behaviour is unchanged <!-- claim: fix-verification-evidence -->
 - [ ] `security plan diff <planA> <planB> [--json]` compares the findings of two plans as multisets keyed by detector, rule, path and message and lists what was added, removed and unchanged with the weakness category when present, always exiting 0 for a readable pair. The `--json` result carries the stable machine format under `planDiff`: `{ version: 1, planA, planB, added, removed, unchanged, counts: { added, removed, unchanged } }`, each entry `{ detector, ruleId?, path?, message, count, category?, items }` (`items`: ids of the plan items carrying it) <!-- claim: plan-diff -->
 - [ ] `security fix --item <id>` fixes one plan item, so a caller can fix items one at a time <!-- claim: security-fix-item -->
+- [ ] `--item` (and `--triaged`) narrow the executor itself: `security fix` passes only the selected items' remediation ids (an advisory id, or `semgrep:<rule>@<path>:<line>`), and remediate plans only those findings while detection and the re-scan baseline still see everything, so another finding at or above the threshold never gets a branch and the finding delta stays meaningful <!-- claim: item-narrows -->
+- [ ] Remediate's clean-tree check ignores the state SpecGuard itself writes before it (`.specguard/security/` plans and SARIF, `.specguard/evidence/`, `.specguard/llm-usage.json`, `.specguard/remediation/`, `.specguard/runs/`, the lock), so `security fix` right after `security scan` does not fail on its own plan; any other uncommitted change, source files included, still blocks <!-- claim: own-state-clean -->
+- [ ] The `x-specguard-run` gateway label of fix-phase calls (the agent's `ANTHROPIC_CUSTOM_HEADERS` and every in-process call) is the operator's run label when there is one (`run=` in `SPECGUARD_LLM_LABELS` or `SPECGUARD_RUN_ID`, from the real environment) and SpecGuard's own `rem-...` run id otherwise; the internal id always travels as `x-specguard-remediation` (`remediation` in `CallLabels`), so the gateway logs of one harness run do not split <!-- claim: run-label -->
+- [ ] Secrets are never auto-fixed by category, not only by detector: a plan item whose type is `secret`, whose class (or a finding's class) is `secrets` (a Semgrep hardcoded-credential rule), or that has a gitleaks finding is skipped by triage (reported, never fixable), refused by `security fix` even if an earlier triage marked it fixable, and refused by remediate's own planning; a code item in a file that also holds a gitleaks finding is refused the same way <!-- claim: secrets-category -->
+- [ ] The Semgrep rule sets are configurable: `security.semgrep.configs` (default `["auto"]`) or the operator's `SPECGUARD_SEMGREP_CONFIGS` (comma list, real environment only, wins). An entry is a registry id (`auto`, `p/<ruleset>`, `r/<rule>`) or a local rule file or directory; URLs and anything else are an error rather than a silent fallback. Local paths of an in-repository (untrusted) config must stay inside the repository with no symbolic link on any component; the env variable and a trusted config may name any path. The detection and the re-scan of a fix resolve the same list (against the user's repository, not the patched worktree), so finding deltas compare like with like; pin the rule sets (and the Semgrep image tag) for reproducible grading <!-- claim: semgrep-configs -->
+- [ ] `security plan diff <a> <b>` takes plan ids, `latest`, or the path (absolute or relative to the working directory) of an existing `.json` file, which is validated against the plan schema; an invalid or unreadable file is an error that names it <!-- claim: plan-diff-files -->
+- [ ] Exit codes: `security scan` exits 5 when unresolved items remain in the plan (0 when none do, 1 for a setup error), which `--help` states; `security triage` exits 0 whenever it ran, even if some items failed (each is listed and stays `open`), and is non-zero only for a setup error, no model configured, an exhausted budget, host-agent work pending, or when every item failed (the model is unreachable or misconfigured, so nothing was triaged) <!-- claim: triage-exit -->
 - [ ] `security scan --sarif [file]` also writes the unresolved items of the plan as SARIF 2.1.0 (default `.specguard/security/scan.sarif`): one result per item with a level from its severity, a `security-severity` score, the item id as a stable fingerprint so GitHub tracks one alert per item, and its files and line as locations; fixed, verified and won't-fix items are left out so their alerts close <!-- claim: sarif-export -->
 - [ ] Every finding is classified by weakness class (`injection`, `xss`, `path-traversal`, `ssrf`, `deserialization`, `crypto`, `authn`, `authz`, `secrets`, `misconfig`, `vulnerable-dependency` or `other`) and, when known, CWE and OWASP ids, so reports and cost attribution can group by issue type: Semgrep's `extra.metadata.cwe` and `owasp` are read (a string or a list, reduced to ids such as `CWE-89` and `A03:2021`), a CWE maps to a class through one table, a rule id's keywords are the fallback, gitleaks findings are `secrets` with CWE-798, advisories are `vulnerable-dependency`, and anything else is `other`; a plan item's `category` is the highest-ranked class among its findings (secrets, injection, deserialization, ssrf, path-traversal, authz, authn, xss, crypto, vulnerable-dependency, misconfig, other) with their CWE and OWASP ids; the field is optional on finding references and items, the schema stays version 1 so earlier plans still validate, the category is never part of a fingerprint, and `security plan show` prints it <!-- claim: finding-category -->
 - [ ] The SARIF export tags each rule with `security`, the item type, the class and `external/cwe/cwe-<n>` for each CWE, so code scanning can filter by weakness, and each result carries its class <!-- claim: finding-category-sarif -->
@@ -238,10 +248,10 @@ This capability finds security problems in code, dependencies, secrets and the s
 
 ## Interfaces
 - CLI: `specguard security [--spec <key>] [--all] [--with-sast] [--app] [--force]`, `specguard remediate [--scan-only] [--advisory <id>] [--min-severity critical|high|moderate|low] [--allow-major] [--ledger <file>] [--pr|--no-pr] [--dry-run] [--no-llm] [--app] [--force]`.
-- CLI: `security scan [--min-severity <level>] [--no-spec-review] [--app <name>]`, `security fix [plan] [--item <id>] [--verify] [--pr] [--dry-run] [--no-llm] [--allow-major]`, `security plan list|show|diff|set-status`.
+- CLI: `security scan [--min-severity <level>] [--no-spec-review] [--app <name>]` (exit 5 when unresolved items remain), `security fix [plan] [--item <id>] [--verify] [--pr] [--dry-run] [--no-llm] [--allow-major]`, `security plan list|show|diff|set-status`.
 - MCP tools: `specguard_security`, `specguard_security_scan`, `specguard_security_plan`, `specguard_remediate` (scan-only and dry-run only).
 - Files: `tests/security/<feature>.test.ts`, `.specguard/security.json`, `.specguard/vuln-ignore.json` (id, reason, expires), `.specguard/remediate.lock`, `.specguard/remediation/<runId>.json` and `.specguard/remediation/<runId>/baseline-proofs.json`, `.specguard/rules/semgrep/` (optional custom rules). Planned: `.specguard/security/plans/<id>.json`, `schemas/remediation-plan.v1.json`.
-- Config: `remediate` block (`minSeverity`, `maxAdvisories`, `maxFilesChanged`, `maxLinesChanged`, build, typecheck and install commands, `osv`, `semgrep`, `gitleaks`), per-app `security` settings.
+- Config: `remediate` block (`minSeverity`, `maxAdvisories`, `maxFilesChanged`, `maxLinesChanged`, build, typecheck and install commands, `osv`, `semgrep`, `gitleaks`), top-level `security.semgrep.configs` (rule sets; env `SPECGUARD_SEMGREP_CONFIGS` overrides), per-app `security` settings.
 - Exit codes: security and security scan use 5 for security issues; remediate uses 8 PRESERVED, 9 CHANGED, 10 INCONCLUSIVE, 11 setup or baseline error (8 is the budget-exceeded code for other commands).
 - GitHub Action: `mode: remediate` and the `security` and `scan` gates (`deps` is kept as an alias of `scan`) (see the integration-surfaces capability).
 

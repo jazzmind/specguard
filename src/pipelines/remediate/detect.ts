@@ -20,6 +20,7 @@ import {
   type Severity,
 } from '../../core/advisory.js';
 import { detectDependencyAdvisories } from '../../core/ecosystems/index.js';
+import { resolveSemgrepConfigs } from '../../core/semgrep-config.js';
 import type { SpecGuardConfig } from '../../core/types.js';
 import { sast } from '../security.js';
 import type { DetectionReport, RemediateDeps, SastIssue, SecretIssue } from './types.js';
@@ -125,8 +126,10 @@ export async function detect(config: SpecGuardConfig, root: string, deps: Remedi
 
   const sastIssues: SastIssue[] = [];
   if (opts.useSemgrep !== false && !opts.advisory) {
+    // The same rule sets as the re-scan of a fix (rescan.ts), so the finding delta compares like with like.
+    const configs = resolveSemgrepConfigs(config, config.rootDir ?? root);
     for (const dir of dirs) {
-      const res = await (deps.sast ?? ((d: string) => sast.run(d, undefined, { disableNosem: true })))(dir);
+      const res = await (deps.sast ?? ((d: string) => sast.run(d, undefined, { disableNosem: true, configs })))(dir);
       if (!res.ok) {
         warnings.push('semgrep did not run (Docker/Semgrep unavailable); SAST findings skipped.');
         break;

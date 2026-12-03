@@ -59,6 +59,11 @@ export interface RemediateOpts {
   force?: boolean;
   /** Arm GitHub auto-merge on pull requests the policy allows (also needs `remediate.autoMerge.enabled`). */
   autoMerge?: boolean;
+  /**
+   * Plan only the findings with these remediation ids (an advisory id or alias, or `semgrep:<rule>@<path>[:<line>]`). Detection and the
+   * re-scan baseline still see everything, so the finding delta of the one fix stays meaningful; other findings are never planned.
+   */
+  onlyIds?: readonly string[];
   /** Called with progress lines. */
   onLog?: (line: string) => void;
   /**

@@ -14,7 +14,8 @@ import type { Advisory, Severity } from '../../core/advisory.js';
 import { meetsThreshold, SEVERITIES } from '../../core/advisory.js';
 import { detectDependencyAdvisories } from '../../core/ecosystems/index.js';
 import { defaultRunner } from '../../core/ecosystems/types.js';
-import type { CallLabels } from '../../core/gateway-labels.js';
+import { labelsFromEnv, type CallLabels } from '../../core/gateway-labels.js';
+import { realEnvOnly } from '../../core/env.js';
 import { categorize } from '../../core/finding-taxonomy.js';
 import { withLlmLabels } from '../../core/llm-runtime.js';
 import { ExitCode, RemediateExit } from '../../core/exit-codes.js';
@@ -188,10 +189,25 @@ export async function runRemediate(config: SpecGuardConfig, opts: RemediateOpts 
     const codeFixOn = (llmOn || Boolean(deps.codeFix) || fixerSt.fixerFromEnv) && !(fixerSt.skipReason && !deps.codeFix);
     const codeFixOffWhy = fixerSt.skipReason && !deps.codeFix ? `code fixes skipped: ${fixerSt.skipReason}` : 'code fixes need the LLM layer (disabled for this run)';
     const maxAdv = effectiveLimits(config).maxAdvisories ?? 5;
-    const plan: PlanItem[] = await planDependencies(config, detection, deps, deps.run, { allowMajor, branchPrefix: prefix, maxAdvisories: maxAdv, threshold, checkPr: Boolean(opts.pr), llm: llmOn, repoRoot: gitTop }, (m) => log(`[warn] ${m}`));
-    for (const issue of detection.sast.slice(0, Math.max(0, maxAdv - plan.length))) {
+    const only = opts.onlyIds ? new Set(opts.onlyIds.map((i) => i.toUpperCase())) : undefined;
+    const planDetection: DetectionReport = only
+      ? {
+          ...detection,
+          advisories: detection.advisories.filter((a) => [a.id, ...a.aliases].some((i) => only.has(i.toUpperCase()))),
+          sast: detection.sast.filter((s) => only.has(`semgrep:${s.ruleId}@${s.path}:${s.line ?? ''}`.toUpperCase()) || only.has(`semgrep:${s.ruleId}@${s.path}`.toUpperCase())),
+        }
+      : detection;
+    const plan: PlanItem[] = await planDependencies(config, planDetection, deps, deps.run, { allowMajor, branchPrefix: prefix, maxAdvisories: maxAdv, threshold, checkPr: Boolean(opts.pr), llm: llmOn, repoRoot: gitTop }, (m) => log(`[warn] ${m}`));
+    for (const issue of planDetection.sast.slice(0, Math.max(0, maxAdv - plan.length))) {
       const branch = sastBranch(prefix, issue);
       const exists = existingWork(deps, gitTop, branch, Boolean(opts.pr));
+      // Secrets are never auto-fixed: by class (a hardcoded-credential rule), and any file that also holds a gitleaks finding.
+      const secretWhy =
+        categorize({ detector: 'semgrep', ruleId: issue.ruleId, cwe: issue.cwe, owasp: issue.owasp }).class === 'secrets'
+          ? 'a secret finding is never auto-fixed (rotate it by hand)'
+          : detection.secrets.some((s) => s.path === issue.path)
+            ? 'the file also holds a secret finding; code fixes there are refused until it is rotated by hand'
+            : undefined;
       plan.push({
         advisories: [pseudoAdvisory(issue)],
         candidate: { advisoryIds: [pseudoAdvisory(issue).id], ecosystem: 'sast', package: issue.path, fromVersion: '', toVersion: '', bump: 'unknown', mode: 'direct' },
@@ -200,7 +216,7 @@ export async function runRemediate(config: SpecGuardConfig, opts: RemediateOpts 
         changeType: 'code',
         risk: { score: 20, level: 'low', factors: ['single-file code fix'] },
         issue,
-        skip: exists ? `${exists}; skipped (idempotent re-run)` : !codeFixOn ? codeFixOffWhy : undefined,
+        skip: secretWhy ?? (exists ? `${exists}; skipped (idempotent re-run)` : !codeFixOn ? codeFixOffWhy : undefined),
       });
     }
     report.plan = plan.map((p) => ({ branch: p.branch, changeType: p.changeType, risk: p.risk, breaking: p.breaking, skip: p.skip, advisoryIds: p.advisories.map((a) => a.id), candidate: p.candidate }));
@@ -310,7 +326,9 @@ export function itemLabels(item: PlanItem, runId: string): CallLabels {
   const category = issue
     ? categorize({ detector: 'semgrep', ruleId: issue.ruleId, cwe: issue.cwe, owasp: issue.owasp }).class
     : 'vulnerable-dependency';
-  return { phase: 'fix', run: runId, rule: issue?.ruleId ?? item.advisories[0]?.id, category, severity: issue?.severity ?? item.advisories[0]?.severity, item: slug };
+  // The operator's run label (real environment only) wins so one harness run is one gateway run; SpecGuard's own id travels as `remediation`.
+  const operatorRun = labelsFromEnv(realEnvOnly()).run;
+  return { phase: 'fix', run: operatorRun ?? runId, remediation: runId, rule: issue?.ruleId ?? item.advisories[0]?.id, category, severity: issue?.severity ?? item.advisories[0]?.severity, item: slug };
 }
 
 function processItem(c: ItemCtx): Promise<ItemReport> {

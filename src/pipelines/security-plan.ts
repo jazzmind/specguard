@@ -8,6 +8,7 @@
  *
  * Spec: specs/capabilities/security-and-remediation.md
  */
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
@@ -19,6 +20,7 @@ import {
   type ItemStatus,
   type FindingRef,
   type PlanItem,
+  RemediationPlanSchema,
   type RemediationPlan,
 } from '../core/remediation-schema.js';
 import type { PipelineResult, SpecGuardConfig } from '../core/types.js';
@@ -305,15 +307,35 @@ export function describePlanDiff(d: PlanDiffReport): string[] {
   ];
 }
 
+/**
+ * A plan named by id, or by the path of an existing `.json` file (absolute, or relative to the working directory),
+ * validated against the plan schema. `error` says why a file could not be used; `plan` is null for an unknown id.
+ */
+export function loadPlanRef(config: SpecGuardConfig, ref: string): { plan: RemediationPlan | null; error?: string } {
+  const looksLikeFile = /\.json$/i.test(ref) && existsSync(path.resolve(ref)) && statSync(path.resolve(ref)).isFile();
+  if (!looksLikeFile) return { plan: readPlan(config, ref) };
+  let json: unknown;
+  try {
+    json = JSON.parse(readFileSync(path.resolve(ref), 'utf8'));
+  } catch (err) {
+    return { plan: null, error: `${ref} is not valid JSON: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  const parsed = RemediationPlanSchema.safeParse(json);
+  if (!parsed.success) return { plan: null, error: `${ref} is not a remediation plan: ${parsed.error.issues.slice(0, 3).map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}` };
+  return { plan: parsed.data };
+}
+
 export function runPlanDiff(config: SpecGuardConfig, planA: string, planB: string): PipelineResult {
   const result = emptyResult('security-plan');
-  const a = readPlan(config, planA);
-  const b = readPlan(config, planB);
-  const missing = [a ? undefined : planA, b ? undefined : planB].filter((x): x is string => x !== undefined);
+  const ra = loadPlanRef(config, planA);
+  const rb = loadPlanRef(config, planB);
+  const a = ra.plan;
+  const b = rb.plan;
   if (!a || !b) {
-    result.failed = missing.length;
+    const bad = [!a ? { ref: planA, r: ra } : undefined, !b ? { ref: planB, r: rb } : undefined].filter((x): x is { ref: string; r: typeof ra } => x !== undefined);
+    result.failed = bad.length;
     result.exitCode = ExitCode.InternalError;
-    result.messages.push(...missing.map((m) => `no plan "${m}"`));
+    result.messages.push(...bad.map((x) => x.r.error ?? `no plan "${x.ref}"`));
     return result;
   }
   const d = diffPlans(a, b);

@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { categorize } from '../../core/finding-taxonomy.js';
+import { realEnvOnly } from '../../core/env.js';
 import { resolveBin, validApiKeyEnv } from '../../core/fixer-trust.js';
 import { customHeadersEnv, labelHeaders, labelsFromEnv, type CallLabels } from '../../core/gateway-labels.js';
 import { untrusted } from '../../core/untrusted.js';
@@ -209,7 +210,13 @@ export function claudeCodeEnv(
     env.ANTHROPIC_SMALL_FAST_MODEL = cfg.model;
     env.ANTHROPIC_DEFAULT_HAIKU_MODEL = cfg.model;
   }
-  const labels: CallLabels = { ...labelsFromEnv(src), ...currentLlmLabels(), ...opts.labels, phase: 'fix' };
+  // The operator's run label (real environment) wins over SpecGuard's internal run id, which goes in `remediation`.
+  const operator = labelsFromEnv(realEnvOnly(src));
+  const labels: CallLabels = { ...operator, ...currentLlmLabels(), ...opts.labels, phase: 'fix' };
+  if (operator.run) {
+    if (labels.run && labels.run !== operator.run && !labels.remediation) labels.remediation = labels.run;
+    labels.run = operator.run;
+  }
   const headers = labelHeaders(labels, { prefix: opts.labelHeaderPrefix, static: cfg.extraHeaders });
   if (Object.keys(headers).length) env.ANTHROPIC_CUSTOM_HEADERS = customHeadersEnv(headers);
   env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS = '1';

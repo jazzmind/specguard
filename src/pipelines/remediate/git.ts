@@ -75,7 +75,15 @@ export function currentBranch(git: Exec, dir: string): string | undefined {
 }
 
 /** Paths remediate itself writes into the user's tree; they never make the tree "dirty". */
-const OWN_PATHS = ['.specguard/remediate.lock', '.specguard/remediation/', '.specguard/runs/'];
+export const OWN_PATHS = [
+  '.specguard/remediate.lock',
+  '.specguard/remediation/',
+  '.specguard/runs/',
+  // Written by `security scan/triage/fix` before remediate checks the tree (plan status moves to in-progress first).
+  '.specguard/security/',
+  '.specguard/evidence/',
+  '.specguard/llm-usage.json',
+];
 
 /** Porcelain entries that count as uncommitted changes (ignoring remediate's own files). */
 export function dirtyEntries(git: Exec, dir: string): string[] {

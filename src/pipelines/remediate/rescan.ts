@@ -15,6 +15,7 @@ import { diffFindings, targetGone, type DiffableFinding } from '../../core/findi
 import { categorize, type FindingCategory } from '../../core/finding-taxonomy.js';
 import type { FindingDelta } from '../../core/remediation-schema.js';
 import type { SpecGuardConfig } from '../../core/types.js';
+import { resolveSemgrepConfigs } from '../../core/semgrep-config.js';
 import { sast } from '../security.js';
 import { detectSecrets, projectDirs, relSrc, semgrepSeverity } from './detect.js';
 import type { DetectionReport, RemediateDeps, SastIssue } from './types.js';
@@ -53,7 +54,9 @@ export async function scanCode(config: SpecGuardConfig, root: string, deps: Reme
   let semgrepOk = dirs.length > 0;
   for (const dir of dirs) {
     try {
-      const res = await (deps.sast ?? ((d: string) => sast.run(d, undefined, { disableNosem: true })))(dir);
+      // Resolved against the user's repository, not the patched worktree: the same rule sets as the initial scan (detect.ts).
+      const configs = resolveSemgrepConfigs(config, config.rootDir ?? root);
+      const res = await (deps.sast ?? ((d: string) => sast.run(d, undefined, { disableNosem: true, configs })))(dir);
       if (!res.ok) {
         semgrepOk = false;
         break;

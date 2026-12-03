@@ -16,7 +16,7 @@ import { ExitCode } from '../core/exit-codes.js';
 import { llmGenerateObject, resolveTargets } from '../core/llm.js';
 import { withLlmLabels } from '../core/llm-runtime.js';
 import { fileExists, readFile } from '../core/reader.js';
-import { canTransition, severityRank, type PlanItem, type PlanSeverity } from '../core/remediation-schema.js';
+import { canTransition, isSecretsItem, severityRank, type PlanItem, type PlanSeverity } from '../core/remediation-schema.js';
 import type { PipelineResult, SpecGuardConfig } from '../core/types.js';
 import { emptyResult } from '../core/types.js';
 import { untrusted, withUntrustedNotice } from '../core/untrusted.js';
@@ -76,7 +76,7 @@ export function contextWindow(text: string, line: number | undefined, radius = C
 
 /** Triage applies to code findings from a detector that reports and can be patched; not secrets, dependencies or specs. */
 export function triageable(item: PlanItem): boolean {
-  if (item.type !== 'code') return false;
+  if (item.type !== 'code' || isSecretsItem(item)) return false;
   return (item.findings[0] as { detector?: string } | undefined)?.detector !== 'plugin';
 }
 
@@ -141,7 +141,7 @@ export async function runSecurityTriage(
   for (const i of candidates) {
     if (triageable(i)) todo.push(i);
     else {
-      log(`[skip] ${i.id}: ${i.type === 'secret' ? 'a secret is never auto-fixed' : i.type === 'code' ? 'found by a plugin detector' : `a ${i.type} item is not triaged`}`);
+      log(`[skip] ${i.id}: ${i.type === 'secret' || isSecretsItem(i) ? 'a secret is never auto-fixed' : i.type === 'code' ? 'found by a plugin detector' : `a ${i.type} item is not triaged`}`);
       result.skipped += 1;
     }
   }

@@ -539,6 +539,7 @@ const configSchema = z
     heal: healSchema.optional(),
     matrix: matrixSchema.optional(),
     remediate: remediateSchema.optional(),
+    security: z.object({ semgrep: z.object({ configs: z.array(z.string().min(1)).optional() }).passthrough().optional() }).passthrough().optional(),
   })
   .passthrough();
 

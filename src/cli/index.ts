@@ -393,7 +393,7 @@ const securityCmd = program
 
 securityCmd
   .command('scan')
-  .description('detect dependency advisories, code findings and secrets, review each capability spec for security flaws, and write a RemediationPlan')
+  .description('detect dependency advisories, code findings and secrets, review each capability spec for security flaws, and write a RemediationPlan. Exits 5 when unresolved findings remain in the plan, 0 when none do, 1 on a setup error. Semgrep rule sets: security.semgrep.configs (default auto) or SPECGUARD_SEMGREP_CONFIGS (comma list: registry ids such as p/owasp-top-ten, or local rule paths; real environment only); pin them for reproducible scans')
   .option('--min-severity <level>', 'lowest severity in the plan: critical | high | moderate | low (default remediate.minSeverity or high)')
   .option('--app <name>', 'limit to one app')
   .option('--no-spec-review', 'skip the model-based spec-level review')
@@ -404,7 +404,7 @@ securityCmd
 
 securityCmd
   .command('triage')
-  .description('have a fast model judge each open code finding (real flaw? fixable?); a fixable true positive becomes planned, everything else stays open. Never dismisses a finding')
+  .description('have a fast model judge each open code finding (real flaw? fixable?); a fixable true positive becomes planned, everything else stays open. Never dismisses a finding. Secrets-class items are skipped. Exits 0 when it ran, even if some items failed (they are listed and stay open); non-zero only for setup errors, no model, budget exhausted, host-agent work pending, or when every item failed')
   .option('--plan <file>', 'plan id or file (default latest)')
   .option('--item <id>', 'triage one item')
   .option('--max <n>', 'triage at most n items, highest severity first')
@@ -415,7 +415,7 @@ securityCmd
 
 securityCmd
   .command('fix')
-  .description('execute dependency and code items of a plan with the remediation executor (worktree, patch, re-run tests, behaviour verdict)')
+  .description('execute dependency and code items of a plan with the remediation executor (worktree, patch, re-run tests, behaviour verdict). --item narrows the run to that item; secrets-class items (and code in a file with a secret finding) are refused')
   .argument('[plan]', 'plan id, or latest (default)')
   .option('--item <id>', 'fix one item')
   .option('--triaged', 'only items a model triaged as a fixable true positive (run `security triage` first)')
@@ -450,8 +450,8 @@ securityPlanCmd
 securityPlanCmd
   .command('diff')
   .description('compare two plans: findings added, removed and unchanged (counted by detector, rule, path and message)')
-  .argument('<planA>', 'the earlier plan id (or latest)')
-  .argument('<planB>', 'the later plan id (or latest)')
+  .argument('<planA>', 'the earlier plan: an id, latest, or the path of a plan .json file')
+  .argument('<planB>', 'the later plan: an id, latest, or the path of a plan .json file')
   .action(async (a: string, b: string, _o: Record<string, never>, cmd: Command) => {
     await securityPlanDiffCommand(a, b, withGlobals(cmd, {}));
   });

@@ -967,6 +967,11 @@ export interface SpecGuardConfig {
   auth?: AuthConfig;
   validate?: ValidateConfig;
   remediate?: RemediateConfig;
+  /**
+   * Scan settings. `semgrep.configs` pins the Semgrep rule sets (default `['auto']`); `SPECGUARD_SEMGREP_CONFIGS` in the
+   * real environment overrides it. Local paths from an in-repository config must stay inside the repository.
+   */
+  security?: { semgrep?: { configs?: string[] } };
   /** Directory the config was loaded from (the dir containing `.specguard/`). */
   rootDir?: string;
   /** How the config was found when not by the repository's own `.specguard/` (an overlay, or `SPECGUARD_CONFIG`). Absent otherwise. */

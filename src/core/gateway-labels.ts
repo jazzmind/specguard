@@ -14,11 +14,13 @@ export interface CallLabels {
   category?: string;
   severity?: string;
   item?: string;
+  /** SpecGuard's own remediation run id; `run` stays the operator's label. */
+  remediation?: string;
 }
 
 export const DEFAULT_LABEL_HEADER_PREFIX = 'x-specguard-';
 const MAX_VALUE_LENGTH = 128;
-const LABEL_KEYS: ReadonlyArray<keyof CallLabels> = ['run', 'repo', 'phase', 'rule', 'category', 'severity', 'item'];
+const LABEL_KEYS: ReadonlyArray<keyof CallLabels> = ['run', 'repo', 'phase', 'rule', 'category', 'severity', 'item', 'remediation'];
 
 /** Headers a caller-supplied (static) header may not set: credentials, protocol framing and hop-by-hop fields. */
 const FORBIDDEN_HEADERS = new Set([

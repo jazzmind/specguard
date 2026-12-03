@@ -163,3 +163,23 @@ export function remediationPlanJsonSchema(): Record<string, unknown> {
     title: 'SpecGuard RemediationPlan v1',
   };
 }
+
+/**
+ * Secrets are never auto-fixed, whichever detector found them: the item is a secret, its class (or any of its findings') is
+ * `secrets` (a Semgrep hardcoded-credential rule included), or a finding came from gitleaks.
+ */
+export function isSecretsItem(item: PlanItem): boolean {
+  if (item.type === 'secret' || item.category?.class === 'secrets') return true;
+  return item.findings.some((f) => f.category?.class === 'secrets' || (f as { detector?: string }).detector === 'gitleaks');
+}
+
+/** Files (as plan paths) that hold a gitleaks finding: no code fix may touch them. */
+export function secretFiles(plan: Pick<RemediationPlan, 'items'>): Set<string> {
+  const out = new Set<string>();
+  for (const i of plan.items) {
+    for (const f of i.findings) {
+      if (f.file && ((f as { detector?: string }).detector === 'gitleaks' || i.type === 'secret')) out.add(f.file);
+    }
+  }
+  return out;
+}

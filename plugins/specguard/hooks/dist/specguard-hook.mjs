@@ -8163,7 +8163,8 @@ var init_config = __esm({
       triggers: triggersSchema.optional(),
       heal: healSchema.optional(),
       matrix: matrixSchema.optional(),
-      remediate: remediateSchema.optional()
+      remediate: remediateSchema.optional(),
+      security: external_exports.object({ semgrep: external_exports.object({ configs: external_exports.array(external_exports.string().min(1)).optional() }).passthrough().optional() }).passthrough().optional()
     }).passthrough();
     CONFIG_REL2 = path4.join(".specguard", "config.json");
   }
