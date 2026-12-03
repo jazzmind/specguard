@@ -2,13 +2,17 @@
 
 All notable changes are documented here.
 
-## [0.7.4] — 2026-12-02
+## [0.7.4] — 2026-12-03
 
 ### Fixed
 
 - fix(extension): a burst of spec-file events (for example a git worktree created inside an open folder) no longer starts a storm of CLI processes. Watcher events are debounced (2 s, at most 10 s under a steady stream) and refreshes run one at a time, with one follow-up run for events that arrive during a refresh.
 - fix(extension): events under `node_modules`, `.git`, `.claude/worktrees`, `data/upgrade`, your `files.watcherExclude` and the new `specguard.watchExclude` setting are ignored.
 - fix(extension): warm-up runs at most 3 CLI processes at once and skips a folder resolved in the last 30 s unless its `.specguard/` config changed.
+- fix(extension): the dashboard's own spec watcher uses the same exclude filter, and a burst of spec edits starts one auto-docs run and one refresh instead of one per file.
+- fix(extension): the freshness skip also watches the overlay registry, `SPECGUARD_OVERLAY`, `SPECGUARD_CONFIG` and the resolved config file; a manual Refresh always re-resolves; concurrent warm-ups share one resolve.
+- fix(extension): CLI calls made by a refresh (`overlay resolve`, `status`) are killed and rejected after 60 s, so a hung CLI cannot block later refreshes.
+- fix(extension): the watch-exclude matcher skips bad patterns, caches compiled ones, bounds its work on pathological globs and matches case-insensitively on Windows.
 - fix(extension): `specguard.autoRefresh` takes effect without reloading the window.
 
 ## [0.2.0] — 2026-10-16

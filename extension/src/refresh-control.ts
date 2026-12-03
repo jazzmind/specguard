@@ -14,6 +14,8 @@ export const REFRESH_MAX_WAIT_MS = 10_000;
 export const WARM_CONCURRENCY = 3;
 /** A folder resolved more recently than this is not resolved again unless its `.specguard/` config changed. */
 export const WARM_FRESH_MS = 30_000;
+/** A CLI call made by a refresh (`overlay resolve`, `status`) is killed and rejected after this long. */
+export const CLI_REFRESH_TIMEOUT_MS = 60_000;
 
 /** Built-in watcher exclusions: generated trees that can hold hundreds of spec files. */
 export const DEFAULT_WATCH_EXCLUDE = ['**/node_modules/**', '**/.git/**', '**/.claude/worktrees/**', '**/data/upgrade/**'];
@@ -83,50 +85,184 @@ export function createRefreshScheduler(
   };
 }
 
-/** Convert a VS Code style glob (`**`, `*`, `?`, `{a,b}`, `[abc]`) to a RegExp over forward-slash paths. */
-export function globToRegExp(glob: string): RegExp {
-  let re = '';
-  let braces = 0;
-  for (let i = 0; i < glob.length; i++) {
-    const c = glob[i]!;
-    if (c === '*') {
-      if (glob[i + 1] === '*') {
-        i++;
-        if (glob[i + 1] === '/') { i++; re += '(?:.*/)?'; } else re += '.*';
-      } else re += '[^/]*';
-    } else if (c === '?') re += '[^/]';
-    else if (c === '{') { braces++; re += '(?:'; }
-    else if (c === '}' && braces > 0) { braces--; re += ')'; }
-    else if (c === ',' && braces > 0) re += '|';
-    else if (c === '[') {
-      const end = glob.indexOf(']', i + 1);
-      if (end < 0) re += '\\[';
-      else { re += `[${glob.slice(i + 1, end).replace(/^!/, '^').replace(/\\/g, '\\\\')}]`; i = end; }
-    } else re += c.replace(/[.+^$()|\\/]/g, (m) => (m === '/' ? '/' : `\\${m}`));
+/** Longest path (in characters) that is matched; a longer one is matched on its tail. Bounds the work per event. */
+export const MAX_MATCH_PATH_LENGTH = 1024;
+/** Most alternatives a `{a,b}` brace group may expand to; a pattern over the cap is treated as bad. */
+const MAX_BRACE_EXPANSIONS = 64;
+/** Most characters of one glob; a longer one is treated as bad. */
+const MAX_GLOB_LENGTH = 512;
+
+/** Expand `{a,b}` groups (nested too) into plain alternatives. Throws past the cap. */
+function expandBraces(glob: string): string[] {
+  const open = glob.indexOf('{');
+  if (open < 0) return [glob];
+  let depth = 0;
+  let close = -1;
+  const commas: number[] = [];
+  for (let i = open; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === '{') depth++;
+    else if (c === '}') { depth--; if (depth === 0) { close = i; break; } }
+    else if (c === ',' && depth === 1) commas.push(i);
   }
-  return new RegExp(`^${re}$`);
+  if (close < 0) throw new Error('unbalanced brace');
+  const bounds = [open, ...commas, close];
+  const pre = glob.slice(0, open);
+  const post = glob.slice(close + 1);
+  const out: string[] = [];
+  for (let i = 0; i < bounds.length - 1; i++) {
+    for (const alt of expandBraces(glob.slice(bounds[i]! + 1, bounds[i + 1]!))) {
+      for (const rest of expandBraces(post)) {
+        out.push(pre + alt + rest);
+        if (out.length > MAX_BRACE_EXPANSIONS) throw new Error('too many brace alternatives');
+      }
+    }
+  }
+  return out;
+}
+
+/** One non-`**` path segment as a RegExp. Segments never contain `/`, so no construct here can match one. */
+function segmentToRegExp(seg: string, flags: string): RegExp {
+  let re = '';
+  for (let i = 0; i < seg.length; i++) {
+    const c = seg[i]!;
+    if (c === '*') { while (seg[i + 1] === '*') i++; re += '[^/]*'; }
+    else if (c === '?') re += '[^/]';
+    else if (c === '[') {
+      const end = seg.indexOf(']', i + 2);
+      if (end < 0) re += '\\[';
+      else {
+        const body = seg.slice(i + 1, end).replace(/^[!^]/, '^').replace(/\\/g, '\\\\').replace(/\//g, '');
+        re += `[${body}]`;
+        i = end;
+      }
+    } else re += c.replace(/[.+^${}()|\\/]/g, '\\$&');
+  }
+  return new RegExp(`^${re}$`, flags);
+}
+
+type Segment = '**' | RegExp;
+
+/** The pattern as path segments, with runs of `**` collapsed to one, so matching cannot backtrack exponentially. */
+function compileSegments(glob: string, flags: string): Segment[] {
+  const parts = glob.replace(/\\/g, '/').split('/');
+  const out: Segment[] = [];
+  for (const p of parts) {
+    if (p === '**') { if (out[out.length - 1] !== '**') out.push('**'); } else out.push(segmentToRegExp(p, flags));
+  }
+  return out;
+}
+
+/** Match `segs` against path segments: `**` matches zero or more whole segments. Memoised, so O(pattern x path). */
+function matchSegments(segs: readonly Segment[], parts: readonly string[]): boolean {
+  const memo = new Map<number, boolean>();
+  const go = (i: number, j: number): boolean => {
+    if (i === segs.length) return j === parts.length;
+    const key = i * (parts.length + 1) + j;
+    const hit = memo.get(key);
+    if (hit !== undefined) return hit;
+    const seg = segs[i]!;
+    let r: boolean;
+    if (seg === '**') {
+      r = go(i + 1, j) || (j < parts.length && go(i, j + 1));
+    } else r = j < parts.length && seg.test(parts[j]!) && go(i + 1, j + 1);
+    memo.set(key, r);
+    return r;
+  };
+  return go(0, 0);
+}
+
+export interface CompiledGlob { test(file: string): boolean }
+
+/**
+ * Compile a VS Code style glob (`**`, `*`, `?`, `{a,b}`, `[abc]`). A pattern that does not start with `**`, `/` or a
+ * drive letter matches at any depth, like `files.watcherExclude`; a trailing `/**` also matches the folder itself.
+ * Throws on a malformed pattern.
+ */
+export function compileGlob(glob: string, caseInsensitive = false): CompiledGlob {
+  if (glob.length > MAX_GLOB_LENGTH) throw new Error('pattern too long');
+  const flags = caseInsensitive ? 'i' : '';
+  const anchored = glob.startsWith('/') || glob.startsWith('\\') || /^[A-Za-z]:/.test(glob) || glob.startsWith('**');
+  const alts = expandBraces(glob).map((g) => {
+    const segs = compileSegments(g, flags);
+    return anchored ? segs : (['**', ...segs] as Segment[]);
+  });
+  return {
+    test(file: string): boolean {
+      const p = file.replace(/\\/g, '/');
+      const parts = (p.length > MAX_MATCH_PATH_LENGTH ? p.slice(-MAX_MATCH_PATH_LENGTH) : p).split('/');
+      return alts.some((segs) => matchSegments(segs, parts));
+    },
+  };
+}
+
+/** Kept for callers that want a RegExp; the matcher itself uses segments. A glob with no `/` or `**` only. */
+export function globToRegExp(glob: string): RegExp {
+  return segmentToRegExp(glob, '');
+}
+
+export interface MatchOptions {
+  /** Default: true on Windows. */
+  caseInsensitive?: boolean;
+  /** Called once per malformed pattern (it is then skipped). Default: `console.warn`. */
+  onBadPattern?: (pattern: string, err: unknown) => void;
+}
+
+const compiled = new Map<string, CompiledGlob | null>();
+
+/** Forget compiled patterns (call when the configuration changes). */
+export function clearGlobCache(): void {
+  compiled.clear();
+}
+
+function compiledFor(pattern: string, ci: boolean, o: MatchOptions): CompiledGlob | null {
+  const key = `${ci ? 'i' : 's'}|${pattern}`;
+  if (compiled.has(key)) return compiled.get(key) ?? null;
+  let c: CompiledGlob | null = null;
+  try { c = compileGlob(pattern, ci); } catch (err) { (o.onBadPattern ?? ((p, e) => console.warn(`SpecGuard: ignoring bad watch-exclude pattern ${JSON.stringify(p)}: ${String(e)}`)))(pattern, err); }
+  compiled.set(key, c);
+  return c;
+}
+
+/** True when `file` (absolute) matches a glob in `patterns`. Bad patterns are skipped (warned once); compiled patterns are cached. */
+export function isExcludedPath(file: string, patterns: readonly string[], o: MatchOptions = {}): boolean {
+  const ci = o.caseInsensitive ?? process.platform === 'win32';
+  for (const pat of patterns) {
+    if (!pat) continue;
+    const c = compiledFor(pat, ci, o);
+    if (c?.test(file)) return true;
+  }
+  return false;
+}
+
+/** Structural type of the part of a VS Code file watcher the filter needs. */
+export interface WatcherLike<U extends { fsPath: string }> {
+  onDidCreate(l: (u: U) => unknown): unknown;
+  onDidChange(l: (u: U) => unknown): unknown;
+  onDidDelete?(l: (u: U) => unknown): unknown;
+}
+
+/** Subscribe `onEvent` to a watcher's events, dropping those whose path `isExcluded` says to ignore. The one wiring every spec watcher uses. */
+export function attachFilteredWatcher<U extends { fsPath: string }>(w: WatcherLike<U>, isExcluded: (fsPath: string) => boolean, onEvent: (u: U, kind: 'create' | 'update' | 'delete') => void): void {
+  const wrap = (kind: 'create' | 'update' | 'delete') => (u: U): void => { if (!isExcluded(u.fsPath)) onEvent(u, kind); };
+  w.onDidCreate(wrap('create'));
+  w.onDidChange(wrap('update'));
+  w.onDidDelete?.(wrap('delete'));
 }
 
 /**
- * True when `file` (absolute) is under a folder or matches a glob in `patterns`. A pattern ending in `/**` also
- * excludes the directory itself; patterns are matched against the absolute path and against each path suffix, so a
- * relative pattern such as `build/**` applies at any depth like VS Code's `files.watcherExclude` does for `**`-led ones.
+ * Kill a child that outlives `timeoutMs` (SIGTERM, then SIGKILL) and call `onTimeout`, so one hung CLI cannot block
+ * every later refresh. Returns a function that disarms it when the child exits.
  */
-export function isExcludedPath(file: string, patterns: readonly string[]): boolean {
-  const p = file.replace(/\\/g, '/');
-  for (const pat of patterns) {
-    if (!pat) continue;
-    const g = pat.replace(/\\/g, '/');
-    const rx = globToRegExp(g);
-    if (rx.test(p)) return true;
-    if (g.endsWith('/**') && globToRegExp(g.slice(0, -3)).test(p)) return true;
-    // Un-anchored relative pattern: try each suffix of the path.
-    if (!g.startsWith('**') && !g.startsWith('/') && !/^[A-Za-z]:/.test(g)) {
-      const parts = p.split('/');
-      for (let i = 1; i < parts.length; i++) if (rx.test(parts.slice(i).join('/'))) return true;
-    }
-  }
-  return false;
+export function armChildTimeout(child: { kill(signal?: NodeJS.Signals): unknown }, timeoutMs: number, onTimeout: () => void, killGraceMs = 2_000): () => void {
+  let kill9: ReturnType<typeof setTimeout> | undefined;
+  const t = setTimeout(() => {
+    try { child.kill('SIGTERM'); } catch { /* already gone */ }
+    kill9 = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* already gone */ } }, killGraceMs);
+    kill9.unref?.();
+    onTimeout();
+  }, timeoutMs);
+  return () => { clearTimeout(t); };
 }
 
 /** The patterns whose value is `true` in a `files.watcherExclude`-shaped object. */
@@ -134,14 +270,15 @@ export function enabledGlobs(obj: Record<string, unknown> | undefined): string[]
   return Object.entries(obj ?? {}).filter(([, v]) => v === true).map(([k]) => k);
 }
 
-/** Map `items` with at most `limit` calls of `fn` in flight at once. */
+/** Map `items` with at most `limit` calls of `fn` in flight at once. After the first rejection no new item starts, and the promise rejects. */
 export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
   let next = 0;
+  let failed = false;
   const worker = async (): Promise<void> => {
-    while (next < items.length) {
+    while (!failed && next < items.length) {
       const i = next++;
-      out[i] = await fn(items[i]!);
+      try { out[i] = await fn(items[i]!); } catch (err) { failed = true; throw err; }
     }
   };
   await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
@@ -151,4 +288,54 @@ export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (it
 /** Whether a folder resolved at `at` with config signature `sig` can skip a new resolution. */
 export function canSkipWarm(prev: { at: number; sig: string } | undefined, sig: string, now: number, freshMs = WARM_FRESH_MS): boolean {
   return Boolean(prev && prev.sig === sig && now - prev.at < freshMs);
+}
+
+export interface Warmer {
+  /** Resolve each folder, at most `concurrency` at a time. `force` bypasses the freshness skip (manual refresh). */
+  warm(folders: readonly string[], opts?: { force?: boolean }): Promise<void>;
+}
+
+/**
+ * Warm-up with a freshness skip. The entry is recorded only after the resolve finishes, and a folder being resolved
+ * has its in-flight promise shared, so a concurrent warm-up awaits it instead of skipping on an empty cache.
+ * `signature(folder)` must change whenever the answer could: the folder's config files, the overlay registry,
+ * `SPECGUARD_OVERLAY` / `SPECGUARD_CONFIG` and the resolved config file.
+ */
+export function createWarmer(o: {
+  resolve: (folder: string) => Promise<unknown>;
+  signature: (folder: string) => string;
+  now?: () => number;
+  freshMs?: number;
+  concurrency?: number;
+}): Warmer {
+  const now = o.now ?? Date.now;
+  const done = new Map<string, { at: number; sig: string }>();
+  const inflight = new Map<string, Promise<void>>();
+  const one = (folder: string, force: boolean): Promise<void> => {
+    const running = inflight.get(folder);
+    if (running) return running;
+    if (!force && canSkipWarm(done.get(folder), o.signature(folder), now(), o.freshMs)) return Promise.resolve();
+    const p = o.resolve(folder).then(() => { done.set(folder, { at: now(), sig: o.signature(folder) }); }).finally(() => { inflight.delete(folder); });
+    inflight.set(folder, p);
+    return p;
+  };
+  return {
+    async warm(folders, opts = {}): Promise<void> {
+      await mapLimit(folders, o.concurrency ?? WARM_CONCURRENCY, (f) => one(f, Boolean(opts.force)));
+    },
+  };
+}
+
+/**
+ * Collect items during a burst and hand them to `run` together: one run per burst (debounced, single-flight), not one
+ * per item. Items added while `run` is going wait for the next run.
+ */
+export function createBurstCollector<T>(run: (items: T[]) => Promise<void>, opts: { debounceMs?: number; maxWaitMs?: number } = {}): { add(item: T): void; dispose(): void } {
+  const pending = new Set<T>();
+  const scheduler = createRefreshScheduler(async () => {
+    const items = [...pending];
+    pending.clear();
+    if (items.length > 0) await run(items);
+  }, opts);
+  return { add(item: T): void { pending.add(item); scheduler.request(); }, dispose(): void { pending.clear(); scheduler.dispose(); } };
 }

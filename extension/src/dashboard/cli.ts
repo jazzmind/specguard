@@ -64,6 +64,7 @@ export async function resolveCliCommand(workspaceRoot: string): Promise<string> 
 
 export { loadDotEnv } from '../env-file.js';
 import { runtimeEnvironment } from '../settings.js';
+import { armChildTimeout } from '../refresh-control.js';
 
 /**
  * Handle returned by spawnCli — holds the exit-code promise and a kill()
@@ -80,7 +81,7 @@ export interface SpawnHandle {
  * Spawn the CLI and stream stdout/stderr line-by-line via onLine.
  * Returns a SpawnHandle so callers can cancel the run mid-flight.
  */
-export function spawnCli(cliPath: string, args: string[], cwd: string, onLine: (line: string) => void, extraEnv: NodeJS.ProcessEnv = {}): SpawnHandle {
+export function spawnCli(cliPath: string, args: string[], cwd: string, onLine: (line: string) => void, extraEnv: NodeJS.ProcessEnv = {}, timeoutMs?: number): SpawnHandle {
   if (!cliPath) {
     // No CLI found — return a fake handle that immediately rejects so the caller
     // can surface an actionable error message to the user.
@@ -119,8 +120,10 @@ export function spawnCli(cliPath: string, args: string[], cwd: string, onLine: (
       };
       proc!.stdout.on('data', (d: Buffer) => flush(d.toString()));
       proc!.stderr.on('data', (d: Buffer) => flush(d.toString()));
-      proc!.on('close', (code) => { if (buf) onLine(buf); resolve(code ?? 0); });
-      proc!.on('error', reject);
+      // A hung CLI is killed and rejected after `timeoutMs`, so it cannot block later refreshes.
+      const disarm = timeoutMs ? armChildTimeout(proc!, timeoutMs, () => reject(new Error(`specguard ${args[0] ?? ''} timed out after ${Math.round(timeoutMs / 1000)}s`))) : () => {};
+      proc!.on('close', (code) => { disarm(); if (buf) onLine(buf); resolve(code ?? 0); });
+      proc!.on('error', (err) => { disarm(); reject(err); });
     });
   });
   const kill = () => {

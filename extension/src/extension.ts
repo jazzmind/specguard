@@ -6,7 +6,8 @@ import { registerExperiencePanel } from './experience-panel.js';
  * and the status bar item. MCP registration for Cursor is also wired here.
  */
 import * as vscode from 'vscode';
-import { DEFAULT_WATCH_EXCLUDE, enabledGlobs, isExcludedPath } from './refresh-control.js';
+import { attachFilteredWatcher, CLI_REFRESH_TIMEOUT_MS } from './refresh-control.js';
+import { invalidateWatchExclude, isWatchExcluded } from './watch-filter.js';
 import { initSettings } from './settings.js';
 import { registerSettingsPanel } from './settings-panel.js';
 import { refreshDashboardSettings } from './dashboard/panel.js';
@@ -38,7 +39,7 @@ const cliRunner: CliRunner = async (args, cwd) => {
     const cli = await resolveCliPath(cwd);
     if (!cli) return { stdout: '', code: null };
     const lines: string[] = [];
-    const code = await spawnCli(cli, args, cwd, (line) => lines.push(line)).promise;
+    const code = await spawnCli(cli, args, cwd, (line) => lines.push(line), {}, CLI_REFRESH_TIMEOUT_MS).promise;
     return { stdout: lines.join('\n'), code };
   } catch {
     return { stdout: '', code: null };
@@ -55,13 +56,6 @@ async function windowHasProject(): Promise<boolean> {
   if (folders.some((f) => fs.existsSync(path.join(f, '.specguard', 'workspace.json')))) return true;
   for (const f of folders) if ((await detectProjectConfig(f)).configured) return true;
   return false;
-}
-
-/** Globs whose events are ignored: the user's `files.watcherExclude`, the built-in generated trees and `specguard.watchExclude`. */
-function watchExcludeGlobs(): string[] {
-  const own = vscode.workspace.getConfiguration('specguard').get<string[]>('watchExclude', DEFAULT_WATCH_EXCLUDE);
-  const user = enabledGlobs(vscode.workspace.getConfiguration('files').get<Record<string, unknown>>('watcherExclude'));
-  return [...DEFAULT_WATCH_EXCLUDE, ...(Array.isArray(own) ? own : []), ...user];
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -159,20 +153,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (!on) { stopWatching(); return; }
     if (watcher) return;
     const w = vscode.workspace.createFileSystemWatcher('**/specs/**/*.md');
-    const onEvent = (uri: vscode.Uri): void => {
-      if (isExcludedPath(uri.fsPath, watchExcludeGlobs())) return;
-      coverageProvider?.requestRefresh();
-    };
-    w.onDidChange(onEvent);
-    w.onDidCreate(onEvent);
-    w.onDidDelete(onEvent);
+    attachFilteredWatcher(w, isWatchExcluded, () => coverageProvider?.requestRefresh());
     watcher = w;
   };
   syncWatcher();
   context.subscriptions.push(
     { dispose: stopWatching },
     { dispose: () => coverageProvider?.dispose() },
-    vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('specguard.autoRefresh')) syncWatcher(); }),
+    vscode.workspace.onDidChangeConfiguration(e => { invalidateWatchExclude(e); if (e.affectsConfiguration('specguard.autoRefresh')) syncWatcher(); }),
   );
 
   // Initial coverage load (non-blocking)
