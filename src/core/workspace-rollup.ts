@@ -250,7 +250,7 @@ export function readRepoInput(entry: { key: string; path: string; role: string; 
   const trace = readJson<TraceModel>(path.join(configDir, '.specguard', 'trace.json'));
   const ledgerFile = ['proofs.json', 'proof-ledger.json'].map((f) => path.join(configDir, '.specguard', f)).find((f) => existsSync(f));
   const ledger = ledgerFile ? newestIngest(ledgerFile) : { newest: null, unreadable: false };
-  const plan = readPlanFile(path.join(configDir, '.specguard', 'security', 'plans'), 'latest');
+  const plan = readPlanFile(path.join(configDir, '.specguard', 'security', 'plans'), 'latest', { allowTracked: true });
   return {
     ...entry,
     configured,

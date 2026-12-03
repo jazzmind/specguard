@@ -12,6 +12,7 @@ sources:
   - "src/core/llm-provider-ids.ts"
   - "src/core/llm-providers.ts"
   - "src/core/llm-runtime.ts"
+  - "src/core/gateway-labels.ts"
   - "src/core/llm-usage.ts"
   - "src/core/llm-replay.ts"
   - "src/core/agent-work.ts"
@@ -79,6 +80,9 @@ history:
   - 2026-11-03-project-link-from-vs-code-recover-unpars
   - 2026-11-06-ignore-block-covers-nested-repos-in-over
   - 2026-11-11-model-calls-can-use-cursor-xai-bedrock-i
+  - 2026-12-03-gateway-call-labels
+  - 2026-12-03-harden-the-agent-fixer-untrusted-reposit
+  - 2026-12-03-second-hardening-pass-env-files-in-repo
   - 2026-12-03-migrate-zod-3-to-zod-4
 ---
 
@@ -100,7 +104,7 @@ Platform Foundation is the shared engine underneath every other capability. It f
 
 ## Requirements
 - [ ] For activity logs that Git does not track, persistence honors an existing ignore rule or adds a literal, project-specific rule to Git's local `info/exclude`, including nested folders, symlinked paths and linked worktrees, without editing versioned files or the Git index; repeated appends after commits leave an otherwise clean repository clean, exclusions are idempotent, and a failure to establish an ignore rule skips optional persistence rather than creating an unignored file <!-- claim: activity-log-git-clean -->
-- [ ] Configuration is found by searching upward from the working directory for `.specguard/config.json`, stopping at the repository boundary so a repo without its own config never inherits a parent repo's; no config, and no overlay covering the directory, yields a not-found error that names the search start and suggests `specguard init` <!-- claim: config-discovery -->
+- [ ] Configuration is found by searching upward from the working directory for `.specguard/config.json`, stopping at the repository boundary so a repo without its own config never inherits a parent repo's; `loadConfig` also records whether the config found through `SPECGUARD_CONFIG` or an overlay lies outside the project's git toplevel (`resolvedVia.trusted`; see `config-trust-outside-repo` in security-and-remediation), and the `.env` files it loads may never set `SPECGUARD_*`, endpoint, loader or credential-routing variables (`env-file-trust`); no config, and no overlay covering the directory, yields a not-found error that names the search start and suggests `specguard init` <!-- claim: config-discovery -->
 - [ ] Configuration is validated against one schema: invalid JSON or an invalid field fails with a readable invalid-config error, unknown keys and `_comment` are tolerated, and the directory that holds `.specguard/` is exposed to every pipeline as the root <!-- claim: config-validation -->
 - [ ] An editor may pass non-secret AI settings to its child CLI through `SPECGUARD_IDE_LLM`: only provider, model, key environment-variable name and endpoint override the project AI settings, after extends and before normal schema validation. Project paths, budgets and other settings are retained and no project file is rewritten; an omitted endpoint clears a previous provider endpoint. Child CLI environments omit inactive or unset endpoint variables instead of supplying empty strings, so SDK initialization cannot prevent overlay discovery or plugin listing. Malformed JSON and invalid fields fail as invalid configuration. <!-- claim: config-editor-ai-defaults -->
 - [ ] A config may extend exactly one other config by explicit path (file or directory) and nothing else is inherited: keys merge one level deep, a child's `apps` and arrays replace the parent's, and a cycle or missing target is an invalid-config error <!-- claim: config-extends -->
@@ -158,6 +162,9 @@ Platform Foundation is the shared engine underneath every other capability. It f
 - [ ] A registry entry whose config file was deleted is ignored with a warning that names the fix (`specguard overlay refresh <root>`), so the directory reads as not configured rather than failing, and the not-found error carries a hint about `specguard overlay add` when an overlay is registered but none matched <!-- claim: overlay-stale-entry -->
 - [ ] With no overlay registered or named in the environment and no config, `loadConfig` throws the same `ConfigNotFoundError` message as before, with no extra hint, and resolving reads no file other than the registry <!-- claim: overlay-no-change -->
 - [ ] An overlay entry also covers the git repository that encloses its repo folder: when no entry's repo contains the start directory, entries whose enclosing git root (nearest `.git` above the entry's repo, by real path) equals the git root enclosing the start match, so a repo opened at its root resolves to the entry for the app folder inside it; exactly one distinct config resolves to it, several distinct configs (a monorepo whose apps each have an entry, started at its root) are the ambiguity error with a message that says to start inside one of the apps (listing their folders) or pass `--config` or `SPECGUARD_CONFIG`; the walk never goes above the start's own git root, so a folder that holds several repos, or one outside any repo, matches nothing <!-- claim: overlay-enclosing-git-root -->
+- [ ] Every model call can carry attribution labels (`run`, `repo`, `phase`, `rule`, `category`, `severity`, `item`) as request headers named `llm.labelHeaderPrefix` (default `x-specguard-`) plus the key, merged with the static non-secret `llm.headers`; labels come from the scope (`LlmScope.labels`), from `withLlmLabels(labels, fn)` (which keeps the enclosing scope's spend and budget instead of resetting them, with or without a parent scope), and from `SPECGUARD_LLM_LABELS` (`run=a;repo=b`) and `SPECGUARD_RUN_ID`; they are sent to `anthropic`, `openai`, `litellm`, `xai` and `cursor`, never to `bedrock-iam` or `bedrock-mantle`, and the existing `metadata.userId` and `x-litellm-tags` behaviour is unchanged <!-- claim: gateway-call-labels -->
+- [ ] Label and header names are reduced to `[A-Za-z0-9-]` and lowercased, static headers may not set `authorization`, `proxy-authorization`, `x-api-key`, `api-key`, `anthropic-version`, `anthropic-beta`, `host`, `content-length`, `content-type`, `connection`, `proxy-connection`, `keep-alive`, `transfer-encoding`, `te`, `trailer`, `upgrade`, `cookie`, `set-cookie` or `accept-encoding` (such a header is dropped), and a value is sent only when it is printable ASCII with no CR or LF and at most 128 characters; any other value is dropped, never escaped or truncated, so a path, message or injected line break cannot reach the gateway; `customHeadersEnv` renders the same headers as `Name: value` lines (the `ANTHROPIC_CUSTOM_HEADERS` format) under the same rules <!-- claim: gateway-label-sanitization -->
+- [ ] `llm.baseUrl` is honored for provider `anthropic` and passed to the SDK as given (the `@ai-sdk/anthropic` base includes `/v1`; only its default host gets `/v1` added); unset keeps the SDK default, which still reads `ANTHROPIC_BASE_URL` <!-- claim: anthropic-base-url -->
 
 ## Scenarios
 ### Scenario 1: Run inside a sub-repo with no config

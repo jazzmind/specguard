@@ -62,6 +62,7 @@ SpecGuard finds security problems in your code, dependencies, secrets and specs.
 - Each item has a finding type (spec, code, dependency or secret) and a change type (code, spec, dependency or config). It also carries severity, capability and claim links, affected files, the claims that must stay proven, and an optional external reference.
 - View plans with `specguard security plan list` and `specguard security plan show`.
 - External systems update progress with `specguard security plan set-status`.
+- `specguard security triage [--plan <id>] [--item <id>] [--max N] [--min-severity <level>]` has a fast model judge each open code item from the rule, its weakness class and about 40 lines of surrounding source, and stores the verdict on the item as `triage` (true-positive, false-positive or uncertain, fixable, confidence, rationale). A fixable true positive moves from `open` to `planned`; everything else stays `open`. Triage never marks anything `wont-fix`: only a person does. Secret, dependency and spec items are skipped. With no model configured it changes nothing and exits 1. `security fix --triaged` then takes only the fixable true positives.
 - `specguard security fix [plan]` executes the dependency and code items of a plan through the same safe process as `remediate`. Use `--item <id>` to pick one item. It never patches spec or secret items.
 
 <a id="use-it-from-other-tools"></a>
@@ -86,7 +87,8 @@ CHANGED outranks INCONCLUSIVE, which outranks PRESERVED. A reviewer can open the
 
 <a id="exit-codes"></a>
 ### Exit codes
-- `security` and `security scan` exit **5** only when real findings exist. Generating stubs alone exits 0.
+- `security` exits **5** only when real findings exist; generating stubs alone exits 0. `security scan` exits **5** when unresolved items remain in the plan, 0 when none do, 1 on a setup error.
+- `security triage` exits **0** whenever it ran, even if some items failed (they are listed and stay open). It is non-zero only for a setup error, no model, an exhausted budget, host-agent work pending, or when every item failed.
 - `remediate --scan-only` exits **5** if any advisory remains after suppression and thresholding, otherwise 0.
 - `remediate` exits **8, 9 or 10** for the verdicts above, and **11** for a setup or baseline error.
 
@@ -148,3 +150,10 @@ Any failed condition is listed in the report and posted as a pull request commen
 - Replacing a vulnerability-management or ticketing system. Plans are meant to be consumed by those systems.
 - A general-purpose code-scanning engine. Detection is done by Semgrep, OSV, gitleaks and the ecosystem audit tools.
 - An HTTP endpoint for updating plan status. Updates go through the command line for now.
+
+<a id="semgrep-rule-sets"></a>
+### Semgrep rule sets and reproducible scans
+- The default is `auto`. Pin the rule sets with `security.semgrep.configs` in `.specguard/config.json` (for example `["p/owasp-top-ten", "rules/mine.yml"]`) or with `SPECGUARD_SEMGREP_CONFIGS=p/owasp-top-ten,/srv/rules` in the real environment, which wins.
+- Entries are registry ids (`auto`, `p/<ruleset>`, `r/<rule>`) or local rule files or directories. A local path from the repository's own config must stay inside the repository and contain no symbolic link; the environment variable may name any path.
+- The scan and the re-scan of each fix use the same list, so the finding delta compares like with like. For grading, also pin the Semgrep image tag.
+- `security fix --item <id>` plans only that item's finding; secrets-class items and code in a file with a gitleaks finding are refused. `security plan diff` also takes the path of a plan `.json` file.

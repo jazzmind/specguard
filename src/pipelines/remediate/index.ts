@@ -11,15 +11,22 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { Advisory, Severity } from '../../core/advisory.js';
-import { SEVERITIES } from '../../core/advisory.js';
+import { meetsThreshold, SEVERITIES } from '../../core/advisory.js';
 import { detectDependencyAdvisories } from '../../core/ecosystems/index.js';
 import { defaultRunner } from '../../core/ecosystems/types.js';
+import { labelsFromEnv, type CallLabels } from '../../core/gateway-labels.js';
+import { realEnvOnly } from '../../core/env.js';
+import { categorize } from '../../core/finding-taxonomy.js';
+import { withLlmLabels } from '../../core/llm-runtime.js';
 import { ExitCode, RemediateExit } from '../../core/exit-codes.js';
 import { emptyResult, type PipelineResult, type RemediateConfig, type SpecGuardConfig } from '../../core/types.js';
 import { sast } from '../security.js';
 import { applyCodeFix, applyDependency, collectChanges, DEFAULT_LIMITS, enforce, scopeFor, snapshotTree } from './apply.js';
 import { runBaseline, type BaselineResult } from './baseline.js';
-import { llmCodeFixer } from './code-fix.js';
+import { addedSuppressionMarkers } from './suppression.js';
+import { UNTRUSTED_NOTICE } from '../../core/untrusted-repo.js';
+import { effectiveLimits, effectiveRemediate, resolveFixerSettings, untrustedRepoMode } from '../../core/fixer-trust.js';
+import { resolveCodeFixer } from './code-fix.js';
 import { detect } from './detect.js';
 import {
   acquireLock,
@@ -36,6 +43,7 @@ import {
   LOCK_TTL_MS,
   type Worktree,
 } from './git.js';
+import { codeFindingDelta, findingsFromDetection, scanCode, scanFindingOf } from './rescan.js';
 import { existingWork, planDependencies, sastBranch } from './plan.js';
 import { findingIdsForKeys, linkKeysForRemediateItem, renderFindingLinksBlock, renderFindingTrailers } from './finding-links.js';
 import { renderPrBody } from './report.js';
@@ -59,6 +67,8 @@ export type { RemediateDeps, RemediateOpts, RemediationReport } from './types.js
 
 export interface RemediateResult extends PipelineResult {
   report?: RemediationReport;
+  /** Where the evidence JSON for this run was written, relative to the project root (absolute for a dry run). */
+  reportPath?: string;
 }
 
 const defaultHttp: RemediateDeps['http'] = async (url, headers = {}) => {
@@ -96,7 +106,7 @@ export function pseudoAdvisory(i: SastIssue): Advisory {
 export async function runRemediate(config: SpecGuardConfig, opts: RemediateOpts = {}, depsIn: Partial<RemediateDeps> = {}): Promise<RemediateResult> {
   const result: RemediateResult = emptyResult('remediate');
   const deps: RemediateDeps = { ...defaultDeps(), ...depsIn };
-  const cfg: RemediateConfig = config.remediate ?? {};
+  const cfg: RemediateConfig = effectiveRemediate(config);
   const root = config.rootDir ?? process.cwd();
   const log = (line: string) => {
     result.messages.push(line);
@@ -105,6 +115,7 @@ export async function runRemediate(config: SpecGuardConfig, opts: RemediateOpts 
   const threshold = opts.minSeverity ?? parseSeverity(cfg.minSeverity) ?? 'high';
   const runId = opts.runId ?? `rem-${deps.now().toISOString().replace(/[:.]/g, '-')}`;
   const allowMajor = opts.allowMajor ?? cfg.allowMajor ?? false;
+  if (untrustedRepoMode()) result.messages.push(UNTRUSTED_NOTICE); // the CLI already printed it; kept in the report
   const mode = opts.scanOnly ? 'scan-only' : opts.dryRun ? 'dry-run' : 'full';
 
   // ---- detection (read-only, user's tree) --------------------------------------------------------
@@ -173,11 +184,30 @@ export async function runRemediate(config: SpecGuardConfig, opts: RemediateOpts 
   try {
     // ---- plan ------------------------------------------------------------------------------------
     const llmOn = !(opts.noLlm || deps.llm === false);
-    const maxAdv = cfg.maxAdvisories ?? 5;
-    const plan: PlanItem[] = await planDependencies(config, detection, deps, deps.run, { allowMajor, branchPrefix: prefix, maxAdvisories: maxAdv, threshold, checkPr: Boolean(opts.pr), llm: llmOn, repoRoot: gitTop }, (m) => log(`[warn] ${m}`));
-    for (const issue of detection.sast.slice(0, Math.max(0, maxAdv - plan.length))) {
+    // `--no-llm` also turns the agent fixer off, unless the operator set SPECGUARD_FIXER=claude-code (a repository config cannot).
+    const fixerSt = resolveFixerSettings(config);
+    const codeFixOn = (llmOn || Boolean(deps.codeFix) || fixerSt.fixerFromEnv) && !(fixerSt.skipReason && !deps.codeFix);
+    const codeFixOffWhy = fixerSt.skipReason && !deps.codeFix ? `code fixes skipped: ${fixerSt.skipReason}` : 'code fixes need the LLM layer (disabled for this run)';
+    const maxAdv = effectiveLimits(config).maxAdvisories ?? 5;
+    const only = opts.onlyIds ? new Set(opts.onlyIds.map((i) => i.toUpperCase())) : undefined;
+    const planDetection: DetectionReport = only
+      ? {
+          ...detection,
+          advisories: detection.advisories.filter((a) => [a.id, ...a.aliases].some((i) => only.has(i.toUpperCase()))),
+          sast: detection.sast.filter((s) => only.has(`semgrep:${s.ruleId}@${s.path}:${s.line ?? ''}`.toUpperCase()) || only.has(`semgrep:${s.ruleId}@${s.path}`.toUpperCase())),
+        }
+      : detection;
+    const plan: PlanItem[] = await planDependencies(config, planDetection, deps, deps.run, { allowMajor, branchPrefix: prefix, maxAdvisories: maxAdv, threshold, checkPr: Boolean(opts.pr), llm: llmOn, repoRoot: gitTop }, (m) => log(`[warn] ${m}`));
+    for (const issue of planDetection.sast.slice(0, Math.max(0, maxAdv - plan.length))) {
       const branch = sastBranch(prefix, issue);
       const exists = existingWork(deps, gitTop, branch, Boolean(opts.pr));
+      // Secrets are never auto-fixed: by class (a hardcoded-credential rule), and any file that also holds a gitleaks finding.
+      const secretWhy =
+        categorize({ detector: 'semgrep', ruleId: issue.ruleId, cwe: issue.cwe, owasp: issue.owasp }).class === 'secrets'
+          ? 'a secret finding is never auto-fixed (rotate it by hand)'
+          : detection.secrets.some((s) => s.path === issue.path)
+            ? 'the file also holds a secret finding; code fixes there are refused until it is rotated by hand'
+            : undefined;
       plan.push({
         advisories: [pseudoAdvisory(issue)],
         candidate: { advisoryIds: [pseudoAdvisory(issue).id], ecosystem: 'sast', package: issue.path, fromVersion: '', toVersion: '', bump: 'unknown', mode: 'direct' },
@@ -186,7 +216,7 @@ export async function runRemediate(config: SpecGuardConfig, opts: RemediateOpts 
         changeType: 'code',
         risk: { score: 20, level: 'low', factors: ['single-file code fix'] },
         issue,
-        skip: exists ? `${exists}; skipped (idempotent re-run)` : !llmOn && !deps.codeFix ? 'code fixes need the LLM layer (disabled for this run)' : undefined,
+        skip: secretWhy ?? (exists ? `${exists}; skipped (idempotent re-run)` : !codeFixOn ? codeFixOffWhy : undefined),
       });
     }
     report.plan = plan.map((p) => ({ branch: p.branch, changeType: p.changeType, risk: p.risk, breaking: p.breaking, skip: p.skip, advisoryIds: p.advisories.map((a) => a.id), candidate: p.candidate }));
@@ -228,7 +258,7 @@ export async function runRemediate(config: SpecGuardConfig, opts: RemediateOpts 
     // A key shared by two fixes does not name either of them. A key shared by two plan items is the same.
     const blockedFindingKeys = new Set<string>([...(opts.ambiguousFindingKeys ?? []), ...[...linkKeyCounts].filter(([, n]) => n > 1).map(([key]) => key)]);
     for (const item of runnable) {
-      const itemReport = await processItem({ item, config, cfg, deps, opts, gitTop, relRoot, tmpRoot, baseline, advisoriesBefore, registry, evidenceDir, runId, threshold, worktrees, log, blockedFindingKeys });
+      const itemReport = await processItem({ item, config, cfg, deps, opts, gitTop, relRoot, tmpRoot, baseline, advisoriesBefore, registry, evidenceDir, runId, threshold, worktrees, log, blockedFindingKeys, detection });
       report.results.push(itemReport);
       result.items.push({ key: item.branch, status: itemReport.error ? 'failed' : itemReport.skipped ? 'skipped' : 'created', message: itemReport.error ?? itemReport.verdict });
       if (itemReport.error) result.failed += 1;
@@ -258,6 +288,7 @@ export async function runRemediate(config: SpecGuardConfig, opts: RemediateOpts 
       const out = path.join(evidenceRoot, opts.dryRun ? 'report.json' : `${runId}.json`);
       mkdirSync(path.dirname(out), { recursive: true });
       writeFileSync(out, JSON.stringify(report, null, 2) + '\n');
+      result.reportPath = opts.dryRun ? out : path.relative(root, out).split(path.sep).join('/');
       log(`report: ${out}`);
     } catch {
       /* the report is best-effort */
@@ -284,9 +315,27 @@ interface ItemCtx {
   worktrees: Worktree[];
   log: (l: string) => void;
   blockedFindingKeys: ReadonlySet<string>;
+  /** What detection saw before any patch, for the code re-scan comparison. */
+  detection: DetectionReport;
 }
 
-async function processItem(c: ItemCtx): Promise<ItemReport> {
+/** Labels for the AI calls made while one item is applied and verified (the gateway sees them as headers). */
+export function itemLabels(item: PlanItem, runId: string): CallLabels {
+  const slug = item.branch.slice(item.branch.lastIndexOf('/') + 1);
+  const issue = item.issue;
+  const category = issue
+    ? categorize({ detector: 'semgrep', ruleId: issue.ruleId, cwe: issue.cwe, owasp: issue.owasp }).class
+    : 'vulnerable-dependency';
+  // The operator's run label (real environment only) wins so one harness run is one gateway run; SpecGuard's own id travels as `remediation`.
+  const operatorRun = labelsFromEnv(realEnvOnly()).run;
+  return { phase: 'fix', run: operatorRun ?? runId, remediation: runId, rule: issue?.ruleId ?? item.advisories[0]?.id, category, severity: issue?.severity ?? item.advisories[0]?.severity, item: slug };
+}
+
+function processItem(c: ItemCtx): Promise<ItemReport> {
+  return withLlmLabels(itemLabels(c.item, c.runId), () => processItemLabeled(c));
+}
+
+async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
   const { item, deps, cfg, opts } = c;
   const slug = item.branch.slice(item.branch.lastIndexOf('/') + 1);
   const itemDir = path.join(c.evidenceDir, slug);
@@ -307,7 +356,22 @@ async function processItem(c: ItemCtx): Promise<ItemReport> {
     const ecos = projectEcosystems(c.config, root, deps.run, opts.app);
     const scope = scopeFor(item.changeType, ecos, wt.dir, item.issue ? [item.issue] : []);
     const limits = { maxFiles: cfg.maxFilesChanged ?? DEFAULT_LIMITS.maxFiles, maxLines: cfg.maxLinesChanged ?? DEFAULT_LIMITS.maxLines };
-    const before = snapshotTree(deps.git, wt.dir);
+    // A fresh worktree has no node_modules or venv. A dependency fix installs as part of the fix; a code fix must
+    // install first, or the patched test run fails for a reason that has nothing to do with the patch.
+    // The snapshot is taken BEFORE the install: an install script that edits a tracked file (other than a lockfile)
+    // fails the item. A lockfile touch-up is accepted and is not counted as the fix's change.
+    let before = snapshotTree(deps.git, wt.dir);
+    if (item.changeType === 'code') {
+      for (const { dir, eco } of ecos) {
+        const inst = await installProject(eco, dir, deps.run, cfg);
+        if (!inst.ok) c.log(`[warn] ${item.branch}: install failed for ${eco.id} in ${path.relative(root, dir) || '.'}: ${inst.output.slice(-200).trim()}`);
+      }
+      const lockfiles = new Set(ecos.flatMap(({ dir, eco }) => eco.lockfiles().map((f) => path.relative(wt!.dir, path.join(dir, f)).split(path.sep).join('/'))));
+      const now = snapshotTree(deps.git, wt!.dir);
+      const touched = [...now.entries()].filter(([p, sig]) => sig.startsWith('t:') && before.get(p) !== sig && !lockfiles.has(p)).map(([p]) => p);
+      if (touched.length) throw new RemediateSetupError(`install changed tracked file(s) other than a lockfile (${touched.slice(0, 5).join(', ')}); the item is failed`);
+      before = now;
+    }
     const check = () => enforce(collectChanges(deps.git, wt!.dir, before, scope, true), limits);
 
     // apply
@@ -315,9 +379,10 @@ async function processItem(c: ItemCtx): Promise<ItemReport> {
     if (item.changeType === 'dependency') {
       await applyDependency(item, ecos, root, (eco, dir) => installProject(eco, dir, deps.run, cfg).then((r) => ({ ok: r.ok, output: r.output })));
     } else if (item.issue) {
-      const fixer = deps.codeFix ?? llmCodeFixer(c.config);
-      const changed = await applyCodeFix(item.issue, wt.dir, fixer);
+      const fixer = deps.codeFix ?? resolveCodeFixer(c.config);
+      const changed = await applyCodeFix(item.issue, wt.dir, fixer, { labels: { item: slug, run: c.runId }, evidenceDir: itemDir });
       if (!changed) {
+        enforce(collectChanges(deps.git, wt.dir, before, scope), limits); // a fixer that returns nothing must not have left files behind
         rep.skipped = 'no safe automatic fix was produced for this finding';
         return rep;
       }
@@ -337,7 +402,7 @@ async function processItem(c: ItemCtx): Promise<ItemReport> {
 
     const redetect = async (): Promise<Advisory[]> => {
       if (item.changeType === 'code') {
-        const after = await (deps.sast ?? ((d: string) => sast.run(d)))(projectDir);
+        const after = await (deps.sast ?? ((d: string) => sast.run(d, undefined, { disableNosem: true })))(projectDir);
         return after.findings.map((f) => pseudoAdvisory({ kind: 'sast', ruleId: f.ruleId, path: path.relative(wt!.dir, path.resolve(projectDir, f.path.replace(/^\/src\//, ''))).split(path.sep).join('/'), message: f.message, severity: ((): Severity => (f.severity?.toUpperCase() === 'ERROR' ? 'high' : f.severity?.toUpperCase() === 'WARNING' ? 'moderate' : 'low'))() }));
       }
       const det = await detectDependencyAdvisories(projectDir, { run: deps.run, useOsv: cfg.osv });
@@ -357,6 +422,25 @@ async function processItem(c: ItemCtx): Promise<ItemReport> {
       redetect,
       selection,
       threshold: c.threshold,
+      findingDelta: async (advisoriesAfter) => {
+        if (item.changeType === 'code' && item.issue) {
+          const scan = await scanCode(c.config, root, deps, c.threshold, opts.app);
+          const ranBefore = c.detection.sources.filter((d) => d === 'semgrep' || d === 'gitleaks');
+          const { delta, warnings } = codeFindingDelta(findingsFromDetection(c.detection), scanFindingOf(item.issue), scan, ranBefore);
+          for (const w of warnings) c.log(`[warn] ${item.branch}: ${w}`);
+          return delta;
+        }
+        const target = new Set(item.advisories.flatMap((a) => [a.id, ...a.aliases]).map((s) => s.toUpperCase()));
+        const ids = (a: Advisory): string[] => [a.id, ...a.aliases].map((s) => s.toUpperCase());
+        const beforeIds = new Set(c.advisoriesBefore.flatMap(ids));
+        return {
+          targetGone: !advisoriesAfter.some((a) => ids(a).some((i) => target.has(i))),
+          newFindings: advisoriesAfter
+            .filter((a) => meetsThreshold(a.severity, c.threshold) && !ids(a).some((i) => beforeIds.has(i) || target.has(i)))
+            .map((a) => ({ detector: 'advisory', ruleId: a.id, path: a.package })),
+          detectorsRun: ['advisory'],
+        };
+      },
       evidenceDir: itemDir,
       runId: c.runId,
       afterBuild: check,
@@ -365,6 +449,16 @@ async function processItem(c: ItemCtx): Promise<ItemReport> {
     cs = collectChanges(deps.git, wt.dir, before, scope, true);
     enforce(cs, limits);
 
+    if (item.changeType === 'code') {
+      const markers = addedSuppressionMarkers(deps.git, wt.dir);
+      if (markers.length) {
+        out.verdict = {
+          ...out.verdict,
+          verdict: 'CHANGED',
+          reasons: [...out.verdict.reasons, { kind: 'suppression-marker', level: 'changed', detail: `the fix adds a suppression marker instead of removing the finding: ${markers.slice(0, 3).join('; ')}` }],
+        };
+      }
+    }
     rep.verdict = out.verdict.verdict;
     rep.verdictDetail = out.verdict;
     rep.baseline = c.baseline.summary;
@@ -372,6 +466,7 @@ async function processItem(c: ItemCtx): Promise<ItemReport> {
     rep.build = { ok: out.build.ok, skipped: out.build.skipped };
     rep.typecheck = { ok: out.typecheck.ok, skipped: out.typecheck.skipped };
     rep.evidence.patchedLedger = out.patchedLedgerPath;
+    if (out.findingDelta) rep.findingDelta = out.findingDelta;
     if (item.changeType === 'code') {
       const sastAfter = out.advisoriesAfter.map((a) => a.id);
       rep.sastDelta = { before: c.advisoriesBefore.filter((a) => a.ecosystem === 'sast').length, after: sastAfter.length, new: sastAfter.filter((id) => !c.advisoriesBefore.some((b) => b.id === id)) };

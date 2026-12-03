@@ -34,7 +34,9 @@ import { readFile, fileExists } from './reader.js';
 import { configureLlm } from './llm-runtime.js';
 import { DEFAULT_KEY_ENV } from './llm-provider-ids.js';
 import { isTestabilityRuleId } from './testability.js';
-import { overlayMissHint, resolveConfigDirDetailed } from './overlay.js';
+import { realEnvOnly } from './env.js';
+import { configIsTrusted, noteFixerKeyNames, trustedView } from './fixer-trust.js';
+import { CONFIG_ENV, configDirFromPath, enclosingGitRoot, overlayMissHint, realPathLoose, resolveConfigDirDetailed } from './overlay.js';
 
 // ---------------------------------------------------------------------------
 // Zod schema — mirrors the types in ./types.ts, permissive on unknown keys so
@@ -170,6 +172,8 @@ const llmObjectSchema = z
     model: z.string().default('claude-sonnet-4-6'),
     apiKeyEnv: z.string().optional(),
     baseUrl: z.string().optional(),
+    headers: z.record(z.string(), z.string()).optional(),
+    labelHeaderPrefix: z.string().optional(),
     models: z.object({ fast: llmTargetSchema.optional(), frontier: llmTargetSchema.optional() }).optional(),
     pipelines: z
       .record(
@@ -335,8 +339,23 @@ const featureStateSchema = z
   })
   .loose();
 
+const claudeCodeSchema = z
+  .object({
+    bin: z.string().optional(),
+    model: z.string().optional(),
+    maxTurns: z.number().int().positive().optional(),
+    maxBudgetUsd: z.number().positive().optional(),
+    timeoutMs: z.number().int().positive().optional(),
+    baseUrl: z.string().optional(),
+    apiKeyEnv: z.string().optional(),
+    extraHeaders: z.record(z.string(), z.string()).optional(),
+  })
+  .loose();
+
 const remediateSchema = z
   .object({
+    fixer: z.enum(['llm', 'claude-code']).optional(),
+    claudeCode: claudeCodeSchema.optional(),
     minSeverity: z.enum(['critical', 'high', 'moderate', 'low']).optional(),
     allowMajor: z.boolean().optional(),
     maxAdvisories: z.number().int().positive().optional(),
@@ -527,6 +546,7 @@ const configSchema = z
     heal: healSchema.optional(),
     matrix: matrixSchema.optional(),
     remediate: remediateSchema.optional(),
+    security: z.object({ semgrep: z.object({ configs: z.array(z.string().min(1)).optional() }).loose().optional() }).loose().optional(),
   })
   .loose();
 
@@ -572,6 +592,46 @@ async function resolveExtends(configPath: string, raw: Json, seen: Set<string>):
   return mergeConfigs(resolvedParent, raw);
 }
 
+/** The git toplevel that bounds the project at `cwd` (the directory itself when it is not in a repository). */
+function projectBoundary(cwd: string): string {
+  return enclosingGitRoot(cwd) ?? realPathLoose(cwd);
+}
+
+/** Whether every file in `files` has a canonical path outside the project's git toplevel. */
+function allOutsideRepo(cwd: string, files: string[]): boolean {
+  const top = projectBoundary(cwd);
+  return files.every((f) => {
+    const rel = path.relative(top, realPathLoose(f));
+    return rel.startsWith('..') || path.isAbsolute(rel);
+  });
+}
+
+/**
+ * The operator's `llm` and `remediate` settings when `SPECGUARD_CONFIG` (real environment) names a config outside the
+ * repository while the repository has its own config. The repository's config still decides what is scanned and how it
+ * is described; it never supplies the security-sensitive keys. null when there is none, or it is unreadable.
+ */
+async function trustedLayerFor(cwd: string, env: NodeJS.ProcessEnv): Promise<SpecGuardConfig['trustedLayer'] | null> {
+  const explicit = env[CONFIG_ENV];
+  if (!explicit) return null;
+  const dir = configDirFromPath(explicit);
+  if (!dir) return null;
+  try {
+    const file = path.join(dir, CONFIG_REL);
+    const seen = new Set([file]);
+    const parsed = JSON.parse(await readFile(file)) as unknown;
+    if (!isPlainObject(parsed)) return null;
+    const merged = await resolveExtends(file, parsed, seen);
+    if (!allOutsideRepo(cwd, [...seen])) return null;
+    const ok = configSchema.safeParse(merged);
+    if (!ok.success) return null;
+    const data = ok.data as unknown as SpecGuardConfig;
+    return { llm: data.llm, remediate: data.remediate };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Load and validate `.specguard/config.json` for `cwd`. The repository's own config is found by walking up from `cwd`
  * to the repository boundary; failing that, `SPECGUARD_CONFIG` and then the overlay entries (see `./overlay.ts`) say where
@@ -583,7 +643,7 @@ async function resolveExtends(configPath: string, raw: Json, seen: Set<string>):
  * @throws {ConfigInvalidError} when the file is not valid JSON, fails schema validation, or `extends` is broken.
  */
 export async function loadConfig(cwd: string = process.cwd(), opts: { env?: NodeJS.ProcessEnv } = {}): Promise<SpecGuardConfig> {
-  const detail = resolveConfigDirDetailed(cwd, opts.env ?? process.env);
+  const detail = resolveConfigDirDetailed(cwd, realEnvOnly(opts.env ?? process.env));
   if (detail.resolved === null) {
     throw new ConfigNotFoundError(path.resolve(cwd), overlayMissHint(detail));
   }
@@ -592,6 +652,7 @@ export async function loadConfig(cwd: string = process.cwd(), opts: { env?: Node
   const configPath = path.join(rootDir, CONFIG_REL);
   const raw = await readFile(configPath);
 
+  const configFiles = new Set([configPath]);
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -602,7 +663,7 @@ export async function loadConfig(cwd: string = process.cwd(), opts: { env?: Node
     );
   }
   if (isPlainObject(parsed)) {
-    const resolved = await resolveExtends(configPath, parsed, new Set([configPath]));
+    const resolved = await resolveExtends(configPath, parsed, configFiles);
     parsed = resolved;
     // The editor passes non-secret workspace defaults to its child processes only.
     // Validate through the same schema, preserving budgets, tiers and project paths.
@@ -628,14 +689,20 @@ export async function loadConfig(cwd: string = process.cwd(), opts: { env?: Node
   // canonical type and stamp the resolved root directory.
   const config = result.data as unknown as SpecGuardConfig;
   config.rootDir = rootDir;
-  if (detail.resolved.via !== 'repo') config.resolvedVia = detail.resolved;
+  if (detail.resolved.via !== 'repo') config.resolvedVia = { ...detail.resolved, trusted: allOutsideRepo(cwd, [...configFiles]) };
+  else {
+    const layer = await trustedLayerFor(cwd, realEnvOnly(opts.env ?? process.env));
+    if (layer) config.trustedLayer = layer;
+  }
   // A plugin the repo disabled stays off even when an extended config enables it.
   if (config.disabledPlugins?.length && config.plugins) {
     const off = new Set(config.disabledPlugins);
     config.plugins = config.plugins.filter((e) => !off.has(typeof e === 'string' ? e : e.name));
   }
   applyOutputLocations(config);
-  // The LLM layer is configured once per process from the config it was given.
-  configureLlm({ rootDir, llm: config.llm });
+  noteFixerKeyNames(config);
+  // The LLM layer is configured once per process from the config it was given. `trust` tells it whether the
+  // endpoint settings came from the operator (see `llm-endpoint-trust` in the security spec).
+  configureLlm({ rootDir, llm: config.llm, trust: { trusted: configIsTrusted(config), layer: trustedView(config)?.llm } });
   return config;
 }

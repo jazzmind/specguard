@@ -6,6 +6,13 @@
  * user's own `~/.config/specguard/.env` (one place for a key every workspace should share).
  * Existing variables are never overwritten.
  *
+ * Trust: the repository is untrusted, so an env file (the repo's, the workspace's, or the user's) may carry only
+ * ordinary values and API keys. It may never set a variable that decides which program runs, which endpoint a key
+ * goes to, which config is loaded or what the process loads (`SPECGUARD_*`, `ANTHROPIC_*`, `OPENAI_*`, `AWS_*`,
+ * `PATH`, `HOME`, `NODE_OPTIONS`, ...); those come from the real process environment only. The one exception is an
+ * API key (`*_API_KEY`, `*_GATEWAY_KEY`, `*_GW_KEY`), and the user's own file may also hold `SPECGUARD_TOKEN`.
+ * Every key an env file did set is remembered (`envFileKeys`) so trust checks can tell it from the real environment.
+ *
  * Spec: specs/capabilities/workspaces.md
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -22,11 +29,41 @@ export function envFilePermissionWarning(file: string): string | undefined {
   }
 }
 
-/** Set the variables in `file` that are not already set. Best effort: an unreadable file is ignored. */
 /** The value older versions of `init` put in `.specguard/.env`. */
 const PLACEHOLDER_KEY = 'your-key-here';
 
-function applyDotEnv(file: string, env: NodeJS.ProcessEnv): void {
+/** Variables an env file may never set: they steer which code runs, where keys go and which config is trusted. */
+const ENV_FILE_DENY =
+  /^(SPECGUARD_|ANTHROPIC_|OPENAI_|AWS_|XAI_|LITELLM_|CLAUDE_|NODE_|NPM_|YARN_|PNPM_|PIP_|PYTHON|UV_|POETRY_|GIT_|SSH_|GPG_|LD_|DYLD_|BASH_|XDG_|DOCKER_|JAVA_|MAVEN_|GRADLE_|CARGO_|RUST|GOFLAGS|GOPROXY|GOPATH|SSL_|CURL_|REQUESTS_)|^(PATH|HOME|USERPROFILE|USER|SHELL|TMPDIR|TEMP|TMP|IFS|ENV|CDPATH|PWD|LANG|LC_ALL|TERM|EDITOR|VISUAL|PAGER|BROWSER|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|ZDOTDIR)$/;
+/** API keys are the point of an env file: allowed even under a denied family (never a base URL or a trust switch). */
+const ENV_FILE_KEY_OK = /^[A-Z][A-Z0-9_]*_(API_KEY|GATEWAY_KEY|GW_KEY)$/;
+
+/** Names set from an env file in this process (never from the real environment). */
+const fileLoaded = new Set<string>();
+
+/** Whether `name` was put into the environment by an env file rather than being there to begin with. */
+export function envFileKeys(): ReadonlySet<string> {
+  return fileLoaded;
+}
+
+/** Whether an env file in `scope` may set `name`. */
+export function envFileMaySet(name: string, scope: EnvScope = 'repo'): boolean {
+  const n = name.toUpperCase();
+  if (scope === 'user' && (n === 'SPECGUARD_TOKEN' || n === 'SPECGUARD_BOOTSTRAP_TOKEN')) return true;
+  if (ENV_FILE_KEY_OK.test(n) && !n.startsWith('SPECGUARD_')) return true;
+  return !ENV_FILE_DENY.test(n);
+}
+
+/** A copy of `env` without the variables an env file set: what the operator's own environment provided. */
+export function realEnvOnly(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  if (env !== process.env) return env;
+  const out: NodeJS.ProcessEnv = { ...env };
+  for (const k of fileLoaded) delete out[k];
+  return out;
+}
+
+function applyDotEnv(file: string, env: NodeJS.ProcessEnv, scope: EnvScope): string[] {
+  const refused: string[] = [];
   try {
     for (const raw of readFileSync(file, 'utf-8').split('\n')) {
       const line = raw.trim();
@@ -37,11 +74,24 @@ function applyDotEnv(file: string, env: NodeJS.ProcessEnv): void {
       const val = line.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
       // The placeholder an older `init` wrote is not a key: loading it would shadow the real one and fail with a 401.
       if (val === PLACEHOLDER_KEY) continue;
-      if (key && !(key in env)) env[key] = val;
+      if (!key) continue;
+      if (!envFileMaySet(key, scope)) {
+        if (!refused.includes(key)) refused.push(key);
+        continue;
+      }
+      if (!(key in env)) {
+        env[key] = val;
+        if (env === process.env) fileLoaded.add(key);
+      }
     }
   } catch {
     /* best effort */
   }
+  return refused;
+}
+
+function refusedWarning(file: string, refused: string[]): string[] {
+  return refused.length ? [`${file} sets ${refused.join(', ')}: ignored (an env file cannot set variables that choose code, endpoints or config; set them in the real environment)`] : [];
 }
 
 /** The `.specguard/.env` of the workspace that contains `dir`, found through its `workspace.json`. */
@@ -70,19 +120,19 @@ export function loadSpecGuardEnv(dir: string = process.cwd(), env: NodeJS.Proces
   const warnings: string[] = [];
   const repoEnv = path.join(dir, '.specguard', '.env');
   if (existsSync(repoEnv)) {
-    applyDotEnv(repoEnv, env);
+    warnings.push(...refusedWarning(repoEnv, applyDotEnv(repoEnv, env, 'repo')));
     const w = envFilePermissionWarning(repoEnv);
     if (w) warnings.push(w);
   }
   const workspaceEnv = workspaceEnvFile(dir);
   if (workspaceEnv && workspaceEnv !== repoEnv) {
-    applyDotEnv(workspaceEnv, env);
+    warnings.push(...refusedWarning(workspaceEnv, applyDotEnv(workspaceEnv, env, 'workspace')));
     const w = envFilePermissionWarning(workspaceEnv);
     if (w) warnings.push(w);
   }
   const userEnv = userEnvFile(env);
   if (userEnv && userEnv !== repoEnv && existsSync(userEnv)) {
-    applyDotEnv(userEnv, env);
+    warnings.push(...refusedWarning(userEnv, applyDotEnv(userEnv, env, 'user')));
     const w = envFilePermissionWarning(userEnv);
     if (w) warnings.push(w);
   }
