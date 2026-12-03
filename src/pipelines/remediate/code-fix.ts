@@ -6,9 +6,10 @@
  */
 import { z } from 'zod';
 
+import { untrusted } from '../../core/untrusted.js';
 import { llmGenerateObject } from '../../core/llm.js';
 import type { SpecGuardConfig } from '../../core/types.js';
-import type { CodeFixer } from './apply.js';
+import { renderFeedback, type CodeFixer } from './apply.js';
 import { effectiveLimits, resolveFixerSettings } from '../../core/fixer-trust.js';
 import { claudeCodeFixer } from './claude-code-fix.js';
 
@@ -20,7 +21,7 @@ const FixSchema = z.object({
 });
 
 export function llmCodeFixer(config: SpecGuardConfig): CodeFixer {
-  return async (issue, content) => {
+  return async (issue, content, ctx) => {
     const out = await llmGenerateObject({
       provider: config.llm.provider,
       model: config.llm.model,
@@ -30,7 +31,7 @@ export function llmCodeFixer(config: SpecGuardConfig): CodeFixer {
       maxTokens: 8000,
       system:
         'You fix one static-analysis finding with the smallest possible change. Keep behavior identical for every other input. Never edit tests. Return the complete file or set fixable=false.',
-      prompt: `Finding ${issue.ruleId} at ${issue.path}:${issue.line ?? '?'} (${issue.severity}): ${issue.message}\n\nFile ${issue.path}:\n${content}`,
+      prompt: `Finding ${issue.ruleId} at ${issue.path}:${issue.line ?? '?'} (${issue.severity}): ${untrusted('finding', issue.message)}\n\n${ctx?.feedback ? `${renderFeedback(ctx.feedback)}\n\n` : ''}File ${issue.path}:\n${content}`,
       schema: FixSchema,
     });
     return out.fixable && out.content ? out.content : null;

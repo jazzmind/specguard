@@ -20,6 +20,9 @@ import { categorize } from '../../core/finding-taxonomy.js';
 import { withLlmLabels } from '../../core/llm-runtime.js';
 import { ExitCode, RemediateExit } from '../../core/exit-codes.js';
 import { emptyResult, type PipelineResult, type RemediateConfig, type SpecGuardConfig } from '../../core/types.js';
+import { resolveSemgrepConfigs } from '../../core/semgrep-config.js';
+import { semgrepRuleHints } from '../../core/semgrep-rule-hints.js';
+import type { VerdictResult } from '../../core/behavior-verdict.js';
 import { sast } from '../security.js';
 import { applyCodeFix, applyDependency, collectChanges, DEFAULT_LIMITS, enforce, scopeFor, snapshotTree } from './apply.js';
 import { runBaseline, type BaselineResult } from './baseline.js';
@@ -52,7 +55,7 @@ import { armAutoMerge, ship } from './ship.js';
 import { autoMergeDecision } from '../../core/auto-merge-policy.js';
 import { installProject, projectEcosystems } from './steps.js';
 import { resolveUserLedger } from './ledger.js';
-import { verifyPatched } from './verify.js';
+import { verifyPatched, type VerifyOutcome } from './verify.js';
 import type {
   DetectionReport,
   ItemReport,
@@ -409,6 +412,7 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
       return det.advisories;
     };
 
+    const verify = async (): Promise<VerifyOutcome> => {
     const out = await verifyPatched({
       config: c.config,
       root,
@@ -446,11 +450,11 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
       afterBuild: check,
     });
     // Tests must not have rewritten anything: re-check the allowlist after the run.
-    cs = collectChanges(deps.git, wt.dir, before, scope, true);
+    cs = collectChanges(deps.git, wt!.dir, before, scope, true);
     enforce(cs, limits);
 
     if (item.changeType === 'code') {
-      const markers = addedSuppressionMarkers(deps.git, wt.dir);
+      const markers = addedSuppressionMarkers(deps.git, wt!.dir);
       if (markers.length) {
         out.verdict = {
           ...out.verdict,
@@ -459,6 +463,40 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
         };
       }
     }
+    return out;
+    };
+    let out = await verify();
+    const attempts: NonNullable<ItemReport['attempts']> = [{ attempt: 1, verdict: out.verdict.verdict, reasonKinds: out.verdict.reasons.map((r) => r.kind) }];
+    const maxAttempts = Math.min(3, Math.max(1, Math.trunc(cfg.maxFixAttempts ?? 2)));
+    const RETRYABLE = new Set(['advisory-unresolved', 'test-regressed']);
+    const retryable = (v: VerdictResult): boolean => v.verdict === 'CHANGED' && v.reasons.length > 0 && v.reasons.every((r) => RETRYABLE.has(r.kind));
+    while (item.changeType === 'code' && item.issue && attempts.length < maxAttempts && retryable(out.verdict)) {
+      const attempt = attempts.length + 1;
+      c.log(`[retry] ${item.branch}: attempt ${attempt} (${out.verdict.reasons.map((r) => r.kind).join(', ')})`);
+      const target = new Set(item.advisories.flatMap((a) => [a.id, ...a.aliases]));
+      const stillReported = out.advisoriesAfter
+        .filter((a) => [a.id, ...a.aliases].some((i) => target.has(i)))
+        .map((a) => ({ ruleId: item.issue!.ruleId, path: item.issue!.path, ...(item.issue!.line ? { line: item.issue!.line } : {}), message: a.title ?? '' }));
+      let ruleHints: string | undefined;
+      try {
+        ruleHints = semgrepRuleHints(resolveSemgrepConfigs(c.config, c.config.rootDir ?? c.gitTop), item.issue.ruleId);
+      } catch {
+        /* an unresolvable config gives no hint */
+      }
+      const fixer = deps.codeFix ?? resolveCodeFixer(c.config);
+      const changed = await applyCodeFix(item.issue, wt.dir, fixer, {
+        labels: { item: slug, run: c.runId },
+        evidenceDir: itemDir,
+        feedback: { attempt, reasons: out.verdict.reasons.map((r) => ({ kind: r.kind, detail: r.detail })), ...(stillReported.length ? { stillReported } : {}), ...(ruleHints ? { ruleHints } : {}) },
+      });
+      if (!changed) break; // nothing new to judge: the first attempt's verdict stands
+      cs = collectChanges(deps.git, wt.dir, before, scope);
+      enforce(cs, limits);
+      rep.changedFiles = cs.files;
+      out = await verify();
+      attempts.push({ attempt, verdict: out.verdict.verdict, reasonKinds: out.verdict.reasons.map((r) => r.kind) });
+    }
+    rep.attempts = attempts;
     rep.verdict = out.verdict.verdict;
     rep.verdictDetail = out.verdict;
     rep.baseline = c.baseline.summary;

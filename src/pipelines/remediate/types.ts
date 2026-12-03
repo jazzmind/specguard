@@ -172,6 +172,8 @@ export interface ItemReport {
   verdict?: Verdict;
   verdictDetail?: VerdictResult;
   changedFiles: FileChange[];
+  /** Fix attempts for a code finding: the first, and a retry made with the verification feedback. */
+  attempts?: Array<{ attempt: number; verdict: Verdict; reasonKinds: string[] }>;
   selectedTests: { claimTagged: number; importing: number; total: number; files: string[] };
   baseline?: TestSummary;
   patched?: TestSummary;

@@ -352,6 +352,7 @@ const remediateSchema = z
     minSeverity: z.enum(['critical', 'high', 'moderate', 'low']).optional(),
     allowMajor: z.boolean().optional(),
     maxAdvisories: z.number().int().positive().optional(),
+    maxFixAttempts: z.number().int().min(1).max(3).optional(),
     maxFilesChanged: z.number().int().positive().optional(),
     maxLinesChanged: z.number().int().positive().optional(),
     buildCommand: z.string().optional(),

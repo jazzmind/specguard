@@ -725,6 +725,8 @@ export interface RemediateConfig {
   allowMajor?: boolean;
   /** Most advisories handled in one run. Default 5. */
   maxAdvisories?: number;
+  /** Fix attempts per code finding, 1 to 3. Default 2: a fix that verification rejects for a still-reported finding or a regressed test is retried once with the reasons. */
+  maxFixAttempts?: number;
   /** Abort when a change touches more files than this. Default 20. */
   maxFilesChanged?: number;
   /** Abort when a change touches more lines than this. Default 2000 (lockfiles included). */
