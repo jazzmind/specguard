@@ -11,6 +11,8 @@ import { resetRuleHintCache, semgrepRuleHints } from '../../src/core/semgrep-rul
 import type { SemgrepConfigEntry } from '../../src/core/semgrep-config.js';
 import type { FixFeedback } from '../../src/pipelines/remediate/apply.js';
 import { claudeCodeArgs } from '../../src/pipelines/remediate/claude-code-fix.js';
+import { unverifiedBecause } from '../../src/pipelines/security-fix.js';
+import type { ItemReport } from '../../src/pipelines/remediate/types.js';
 import { runRemediate } from '../../src/pipelines/remediate/index.js';
 import { makeFixture } from '../fixtures/remediate/make-project.js';
 
@@ -55,6 +57,17 @@ describe('fix retry with detector feedback [fix-retry-feedback]', () => {
     expect(feedbacks[1]!.stillReported?.[0]).toMatchObject({ ruleId: 'js.rule', path: 'src/app.mjs', message: 'tainted path' });
     expect(item?.attempts?.map((a) => a.verdict)).toEqual(['CHANGED', 'PRESERVED']);
     expect(item?.verdict).toBe('PRESERVED');
+    expect(item?.reviewRequired).toEqual({ reason: 'passed-after-detector-feedback', attempts: 2, ruleHintsGiven: false });
+    expect(readFileSync(item!.prBodyPath!, 'utf8')).toContain('Needs review');
+  }, 180_000);
+
+  // [claims: capabilities/security-and-remediation#fix-retry-feedback]
+  it('a first-attempt PRESERVED item has no review requirement', async () => {
+    const { item } = await run({ fix: (c) => `${c}// v1\n`, stillReported: (c) => !c.includes('// v1') });
+    expect(item?.verdict).toBe('PRESERVED');
+    expect(item?.attempts).toHaveLength(1);
+    expect(item?.reviewRequired).toBeUndefined();
+    expect(readFileSync(item!.prBodyPath!, 'utf8')).not.toContain('Needs review');
   }, 180_000);
 
   // [claims: capabilities/security-and-remediation#fix-retry-feedback]
@@ -132,5 +145,26 @@ describe('semgrep rule hints [fix-retry-feedback]', () => {
     mkdirSync(path.join(dir, 'd'), { recursive: true });
     expect(semgrepRuleHints([{ kind: 'local', value: 'd', host: path.join(dir, 'd') }], 'javascript.lang.path-join')).toBeUndefined();
     expect(semgrepRuleHints([{ kind: 'local', value: 'x', host: path.join(dir, 'nope.yml') }], 'javascript.lang.path-join')).toBeUndefined();
+  });
+});
+
+describe('a fix that passed only after feedback is never promoted [fix-retry-feedback]', () => {
+  const hit = (over: Partial<ItemReport>): ItemReport => ({ branch: 'b', advisoryIds: ['semgrep:r@f'], verdict: 'PRESERVED', changedFiles: [], selectedTests: { claimTagged: 1, importing: 0, total: 1, files: [] }, evidence: {}, ...over });
+  const evidence = { findingDelta: { targetGone: true, newFindings: [], detectorsRun: ['semgrep', 'gitleaks'] } } as never;
+
+  // [claims: capabilities/security-and-remediation#fix-retry-feedback]
+  it('--verify leaves a retry-passed item fixed, with the reason, and still verifies an ordinary one', () => {
+    expect(unverifiedBecause(hit({}), evidence)).toBeUndefined();
+    expect(unverifiedBecause(hit({ reviewRequired: { reason: 'passed-after-detector-feedback', attempts: 2, ruleHintsGiven: true } }), evidence)).toMatch(/passed only after detector feedback; review the diff/);
+  });
+
+  // [claims: capabilities/security-and-remediation#fix-retry-feedback]
+  it('the feedback prompt forbids detector-only calls and presents hints as what the rule recognises', () => {
+    const issue = { kind: 'sast' as const, ruleId: 'js.rule', path: 'src/app.mjs', line: 3, message: 'm', severity: 'high' as const };
+    const prompt = claudeCodeArgs({}, issue, { budgetUsd: 1, feedback: { attempt: 2, reasons: [{ kind: 'advisory-unresolved', detail: 'd' }], ruleHints: 'pattern-sanitizers: []' } })![1];
+    expect(prompt).toContain('do not add detector-only calls');
+    expect(prompt).toContain('acceptable for the detector to still report the finding');
+    expect(prompt).toContain('what the rule recognises');
+    expect(prompt).not.toMatch(/prefer/i);
   });
 });

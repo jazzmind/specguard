@@ -173,6 +173,8 @@ export interface ItemReport {
   verdictDetail?: VerdictResult;
   changedFiles: FileChange[];
   /** Fix attempts for a code finding: the first, and a retry made with the verification feedback. */
+  /** Set when the item passed only after a retry made with detector feedback: a person must read the diff; never auto-promoted or auto-merged. */
+  reviewRequired?: { reason: 'passed-after-detector-feedback'; attempts: number; ruleHintsGiven: boolean };
   attempts?: Array<{ attempt: number; verdict: Verdict; reasonKinds: string[] }>;
   selectedTests: { claimTagged: number; importing: number; total: number; files: string[] };
   baseline?: TestSummary;

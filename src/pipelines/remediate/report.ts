@@ -40,6 +40,10 @@ export function renderPrBody(ctx: BodyCtx): string {
         ? '**Behavior changed.** This is a draft: the differences below need a human decision. Do not merge without reviewing them.'
         : '**Inconclusive.** SpecGuard could not prove that behavior is preserved. This is a draft: see the reasons below.',
   );
+  if (result.reviewRequired) {
+    lines.push('');
+    lines.push(`**Needs review.** This fix passed only on attempt ${result.reviewRequired.attempts}, after the detector's reasons were given to the fixer${result.reviewRequired.ruleHintsGiven ? ' together with the rule\'s accepted sanitizers' : ''}. A detector that stops reporting after feedback is not proof the weakness is gone: read the diff for a call added only to satisfy the detector. It is not marked verified and is never auto-merged.`);
+  }
   lines.push('');
   lines.push('### Advisories fixed');
   lines.push('');

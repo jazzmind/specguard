@@ -470,6 +470,7 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
     const maxAttempts = Math.min(3, Math.max(1, Math.trunc(cfg.maxFixAttempts ?? 2)));
     const RETRYABLE = new Set(['advisory-unresolved', 'test-regressed']);
     const retryable = (v: VerdictResult): boolean => v.verdict === 'CHANGED' && v.reasons.length > 0 && v.reasons.every((r) => RETRYABLE.has(r.kind));
+    let ruleHintsGiven = false;
     while (item.changeType === 'code' && item.issue && attempts.length < maxAttempts && retryable(out.verdict)) {
       const attempt = attempts.length + 1;
       c.log(`[retry] ${item.branch}: attempt ${attempt} (${out.verdict.reasons.map((r) => r.kind).join(', ')})`);
@@ -483,6 +484,7 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
       } catch {
         /* an unresolvable config gives no hint */
       }
+      if (ruleHints) ruleHintsGiven = true;
       const fixer = deps.codeFix ?? resolveCodeFixer(c.config);
       const changed = await applyCodeFix(item.issue, wt.dir, fixer, {
         labels: { item: slug, run: c.runId },
@@ -497,6 +499,7 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
       attempts.push({ attempt, verdict: out.verdict.verdict, reasonKinds: out.verdict.reasons.map((r) => r.kind) });
     }
     rep.attempts = attempts;
+    if (attempts.length > 1) rep.reviewRequired = { reason: 'passed-after-detector-feedback', attempts: attempts.length, ruleHintsGiven };
     rep.verdict = out.verdict.verdict;
     rep.verdictDetail = out.verdict;
     rep.baseline = c.baseline.summary;
@@ -533,7 +536,7 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
       branch: item.branch,
       scope,
       commitMessage: `fix(${item.changeType === 'dependency' ? 'deps' : 'security'}): ${subject}\n\nSpecGuard remediate run ${c.runId}. Verdict: ${rep.verdict}.\nA person reviews and merges unless the auto-merge policy allowed it (see the pull request comment).` + renderFindingTrailers(linked.ids),
-      title: `[SpecGuard${rep.verdict === 'PRESERVED' ? '' : `: ${rep.verdict}`}] fix: ${subject}`.slice(0, 200),
+      title: `[SpecGuard${rep.verdict === 'PRESERVED' ? '' : `: ${rep.verdict}`}${rep.reviewRequired ? ': needs review' : ''}] fix: ${subject}`.slice(0, 200),
       bodyPath,
       body,
       verdict: out.verdict.verdict,
@@ -544,7 +547,9 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
     rep.commit = shipped.commit;
     rep.pr = { url: shipped.prUrl, draft: shipped.draft, pushed: shipped.pushed, recorded: Boolean(opts.pr) };
     rep.layersLost = out.layersLost;
-    if (shipped.pushed && shipped.prUrl && !shipped.draft && opts.autoMerge) {
+    if (shipped.pushed && shipped.prUrl && !shipped.draft && opts.autoMerge && rep.reviewRequired) {
+      rep.autoMerge = { eligible: false, armed: false, reasons: ['passed only after detector feedback; a person reviews the diff'] };
+    } else if (shipped.pushed && shipped.prUrl && !shipped.draft && opts.autoMerge) {
       const decision = autoMergeDecision({
         configEnabled: cfg.autoMerge?.enabled === true,
         flag: opts.autoMerge === true,

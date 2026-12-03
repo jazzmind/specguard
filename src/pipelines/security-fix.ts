@@ -109,6 +109,7 @@ function move(item: PlanItem, to: ItemStatus, note: string, evidence?: FixEviden
  */
 export function unverifiedBecause(hit: ItemReport, evidence: FixEvidence | undefined): string | undefined {
   if (hit.verdict !== 'PRESERVED') return `verdict is ${hit.verdict ?? 'unknown'}`;
+  if (hit.reviewRequired) return 'passed only after detector feedback; review the diff';
   if (!evidence) return 'no finding re-scan evidence was produced';
   const d = evidence.findingDelta;
   const isCode = hit.advisoryIds.some((id) => id.startsWith('semgrep:'));

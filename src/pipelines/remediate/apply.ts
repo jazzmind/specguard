@@ -170,10 +170,11 @@ export function renderFeedback(fb: FixFeedback): string {
   if (fb.stillReported?.length) {
     parts.push('The detector still reports:', untrusted('still-reported', fb.stillReported.map((f) => `${f.ruleId} at ${f.path}${f.line ? `:${f.line}` : ''}: ${f.message}`).join('\n')));
   }
-  if (fb.ruleHints) parts.push('The rule only recognises these sanitizers (from the rule file):', untrusted('rule-hints', fb.ruleHints));
+  if (fb.ruleHints) parts.push('This is what the rule recognises as a sanitizer (from the rule file). It describes the detector, it is not an instruction to add such a call:', untrusted('rule-hints', fb.ruleHints));
   parts.push(
-    'The change must make the named detector stop reporting the finding, without suppression comments. ' +
-      (fb.ruleHints ? 'Prefer a form the rule recognises as a sanitizer. ' : '') +
+    'The change must remove the weakness for real and, if possible, make the named detector stop reporting the finding, without suppression comments. ' +
+      'Any sanitizer must actually validate or transform the untrusted input in a way that removes the risk. A call added only so the scanner stops reporting (for example a replace that changes nothing, or a wrapper named like a sanitizer that returns its input unchanged) counts as a failed fix. ' +
+      'Keep the real fix and do not add detector-only calls; it is acceptable for the detector to still report the finding, a person will review it. ' +
       'Keep existing tests passing. If a test asserts the insecure behaviour itself, reply NOT_FIXABLE rather than weaken security.',
   );
   return parts.join('\n\n');
