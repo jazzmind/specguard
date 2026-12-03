@@ -505,3 +505,30 @@ describe('security fix [security-fix]', () => {
     expect(remediate).not.toHaveBeenCalled();
   });
 });
+
+describe('security scan categories [finding-category]', () => {
+  // [claims: capabilities/security-and-remediation#finding-category]
+  it('puts a category on each item and finding without changing fingerprints', async () => {
+    const sast = { kind: 'sast', ruleId: 'js.sqli', path: 'src/auth/login.ts', line: 3, message: 'sql', severity: 'high' };
+    mockedDetect.mockResolvedValue(
+      detection({
+        advisories: [advisory()],
+        sast: [{ ...sast, cwe: ['CWE-89'], owasp: ['A03:2021'] }] as never,
+        secrets: [{ kind: 'secret', ruleId: 'aws-key', path: 'src/shop/cart.ts', line: 9, message: 'x' }],
+      }),
+    );
+    repo = makeV2Repo();
+    const withCat = await scan({ planId: 'p1' });
+    const byType = (t: string) => withCat.plan!.items.find((i) => i.type === t)!;
+    expect(byType('code').category).toEqual({ class: 'injection', cwe: ['CWE-89'], owasp: ['A03:2021'] });
+    expect(byType('secret').category).toEqual({ class: 'secrets', cwe: ['CWE-798'] });
+    expect(byType('dependency').category).toEqual({ class: 'vulnerable-dependency' });
+    expect(RemediationPlanSchema.safeParse(withCat.plan).success).toBe(true);
+
+    repo = makeV2Repo();
+    mockedDetect.mockResolvedValue(detection({ sast: [sast] as never }));
+    const without = await scan({ planId: 'p2' });
+    expect(without.plan!.items[0].fingerprint).toBe(byType('code').fingerprint);
+    expect(without.plan!.items[0].category).toEqual({ class: 'injection' });
+  });
+});

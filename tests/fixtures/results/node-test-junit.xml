@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="top level passes" time="0.000246" classname="test" file="a.test.mjs"/>
+	<testcase name="top level skipped" time="0.000035" classname="test" file="a.test.mjs">
+		<skipped type="skipped" message="true"/>
+	</testcase>
+	<testsuite name="group" time="0.000371" disabled="0" errors="0" tests="2" failures="1" skipped="0" hostname="W-AKN3X0JN455">
+		<testcase name="nested passes" time="0.000061" classname="test" file="a.test.mjs"/>
+		<testcase name="nested fails" time="0.000224" classname="test" file="a.test.mjs" failure="1 == 2">
+			<failure type="testCodeFailure" message="1 == 2">
+Error [ERR_TEST_FAILURE]: 1 == 2
+    at async Promise.all (index 0) {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError [ERR_ASSERTION]: 1 == 2
+      at TestContext.&lt;anonymous> (file://a.test.mjs:7:37)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Suite.processPendingSubtests (node:internal/test_runner/test:897:18)
+      at Test.postRun (node:internal/test_runner/test:1447:19)
+      at Test.run (node:internal/test_runner/test:1372:12)
+      at async Promise.all (index 0)
+      at async Suite.run (node:internal/test_runner/test:1771:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 2,
+    operator: '==',
+    diff: 'simple'
+  }
+}
+			</failure>
+		</testcase>
+	</testsuite>
+</testsuites>

@@ -7038,13 +7038,14 @@ import { AsyncLocalStorage } from "node:async_hooks";
 function configureLlm(next) {
   runtime = next;
 }
-var runtime, pipelineStore, scopeStore;
+var runtime, pipelineStore, scopeStore, labelStore;
 var init_llm_runtime = __esm({
   "src/core/llm-runtime.ts"() {
     "use strict";
     runtime = null;
     pipelineStore = new AsyncLocalStorage();
     scopeStore = new AsyncLocalStorage();
+    labelStore = new AsyncLocalStorage();
   }
 });
 
@@ -7285,6 +7286,46 @@ survive retain default work`.split(/\s+/);
       }
       return forms;
     })();
+  }
+});
+
+// src/core/env.ts
+function realEnvOnly(env = process.env) {
+  if (env !== process.env) return env;
+  const out = { ...env };
+  for (const k of fileLoaded) delete out[k];
+  return out;
+}
+var fileLoaded;
+var init_env = __esm({
+  "src/core/env.ts"() {
+    "use strict";
+    fileLoaded = /* @__PURE__ */ new Set();
+  }
+});
+
+// src/core/fixer-trust.ts
+function configIsTrusted(config2) {
+  const via = config2.resolvedVia?.via;
+  return via !== void 0 && via !== "repo" && config2.resolvedVia?.trusted !== false;
+}
+function trustedView(config2) {
+  if (configIsTrusted(config2)) return config2;
+  return config2.trustedLayer;
+}
+function noteFixerKeyNames(config2) {
+  noted.clear();
+  const n = trustedView(config2)?.remediate?.claudeCode?.apiKeyEnv;
+  if (typeof n === "string" && ENV_NAME.test(n) && !ESSENTIAL.test(n)) noted.add(n);
+}
+var ENV_NAME, noted, ESSENTIAL;
+var init_fixer_trust = __esm({
+  "src/core/fixer-trust.ts"() {
+    "use strict";
+    init_env();
+    ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
+    noted = /* @__PURE__ */ new Set();
+    ESSENTIAL = /^(PATH|HOME|USER|SHELL|TMPDIR|LANG|PWD|TERM|LOGNAME)$/;
   }
 });
 
@@ -7663,14 +7704,45 @@ async function resolveExtends(configPath, raw, seen) {
   const resolvedParent = await resolveExtends(parentPath, parentRaw, seen);
   return mergeConfigs(resolvedParent, raw);
 }
+function projectBoundary(cwd) {
+  return enclosingGitRoot(cwd) ?? realPathLoose(cwd);
+}
+function allOutsideRepo(cwd, files) {
+  const top = projectBoundary(cwd);
+  return files.every((f) => {
+    const rel = path4.relative(top, realPathLoose(f));
+    return rel.startsWith("..") || path4.isAbsolute(rel);
+  });
+}
+async function trustedLayerFor(cwd, env) {
+  const explicit = env[CONFIG_ENV];
+  if (!explicit) return null;
+  const dir = configDirFromPath(explicit);
+  if (!dir) return null;
+  try {
+    const file2 = path4.join(dir, CONFIG_REL2);
+    const seen = /* @__PURE__ */ new Set([file2]);
+    const parsed = JSON.parse(await readFile(file2));
+    if (!isPlainObject(parsed)) return null;
+    const merged = await resolveExtends(file2, parsed, seen);
+    if (!allOutsideRepo(cwd, [...seen])) return null;
+    const ok = configSchema.safeParse(merged);
+    if (!ok.success) return null;
+    const data = ok.data;
+    return { llm: data.llm, remediate: data.remediate };
+  } catch {
+    return null;
+  }
+}
 async function loadConfig(cwd = process.cwd(), opts = {}) {
-  const detail = resolveConfigDirDetailed(cwd, opts.env ?? process.env);
+  const detail = resolveConfigDirDetailed(cwd, realEnvOnly(opts.env ?? process.env));
   if (detail.resolved === null) {
     throw new ConfigNotFoundError(path4.resolve(cwd), overlayMissHint(detail));
   }
   const rootDir = detail.resolved.dir;
   const configPath = path4.join(rootDir, CONFIG_REL2);
   const raw = await readFile(configPath);
+  const configFiles = /* @__PURE__ */ new Set([configPath]);
   let parsed;
   try {
     parsed = JSON.parse(raw);
@@ -7681,7 +7753,7 @@ async function loadConfig(cwd = process.cwd(), opts = {}) {
     );
   }
   if (isPlainObject(parsed)) {
-    const resolved = await resolveExtends(configPath, parsed, /* @__PURE__ */ new Set([configPath]));
+    const resolved = await resolveExtends(configPath, parsed, configFiles);
     parsed = resolved;
     const override = (opts.env ?? process.env).SPECGUARD_IDE_LLM;
     if (override) {
@@ -7704,16 +7776,21 @@ async function loadConfig(cwd = process.cwd(), opts = {}) {
   }
   const config2 = result.data;
   config2.rootDir = rootDir;
-  if (detail.resolved.via !== "repo") config2.resolvedVia = detail.resolved;
+  if (detail.resolved.via !== "repo") config2.resolvedVia = { ...detail.resolved, trusted: allOutsideRepo(cwd, [...configFiles]) };
+  else {
+    const layer = await trustedLayerFor(cwd, realEnvOnly(opts.env ?? process.env));
+    if (layer) config2.trustedLayer = layer;
+  }
   if (config2.disabledPlugins?.length && config2.plugins) {
     const off = new Set(config2.disabledPlugins);
     config2.plugins = config2.plugins.filter((e) => !off.has(typeof e === "string" ? e : e.name));
   }
   applyOutputLocations(config2);
-  configureLlm({ rootDir, llm: config2.llm });
+  noteFixerKeyNames(config2);
+  configureLlm({ rootDir, llm: config2.llm, trust: { trusted: configIsTrusted(config2), layer: trustedView(config2)?.llm } });
   return config2;
 }
-var regexSource, gitRefName, gitRemoteName, notesRefName, insidePath, appSourcesSchema, appSecuritySchema, appConfigSchema, runnersSchema, llmTargetSchema, llmObjectSchema, llmSchema, triggersSchema, healSchema, matrixSchema, authProfileSchema, validateSchema, pathsSchema, featureStateSchema, remediateSchema, granularitySchema, testStrengthSchema, ruleSeverity, testabilityRuleId, testabilitySchema, coverageSchema, mutationSchema, proofStoreSchema, changeSchema, enforceSchema, hooksSchema, approvalsSchema, unrequestedSchema, ciSchema, configSchema, CONFIG_REL2;
+var regexSource, gitRefName, gitRemoteName, notesRefName, insidePath, appSourcesSchema, appSecuritySchema, appConfigSchema, runnersSchema, llmTargetSchema, llmObjectSchema, llmSchema, triggersSchema, healSchema, matrixSchema, authProfileSchema, validateSchema, pathsSchema, featureStateSchema, claudeCodeSchema, remediateSchema, granularitySchema, testStrengthSchema, ruleSeverity, testabilityRuleId, testabilitySchema, coverageSchema, mutationSchema, proofStoreSchema, changeSchema, enforceSchema, hooksSchema, approvalsSchema, unrequestedSchema, ciSchema, configSchema, CONFIG_REL2;
 var init_config = __esm({
   "src/core/config.ts"() {
     "use strict";
@@ -7727,6 +7804,8 @@ var init_config = __esm({
     init_llm_runtime();
     init_llm_provider_ids();
     init_testability();
+    init_env();
+    init_fixer_trust();
     init_overlay();
     regexSource = external_exports.string().refine(
       (v) => {
@@ -7813,6 +7892,8 @@ var init_config = __esm({
       model: external_exports.string().default("claude-sonnet-4-6"),
       apiKeyEnv: external_exports.string().optional(),
       baseUrl: external_exports.string().optional(),
+      headers: external_exports.record(external_exports.string(), external_exports.string()).optional(),
+      labelHeaderPrefix: external_exports.string().optional(),
       models: external_exports.object({ fast: llmTargetSchema.optional(), frontier: llmTargetSchema.optional() }).optional(),
       pipelines: external_exports.record(
         external_exports.string(),
@@ -7933,7 +8014,19 @@ var init_config = __esm({
         excludedPathPattern: external_exports.string().optional()
       }).optional()
     }).passthrough();
+    claudeCodeSchema = external_exports.object({
+      bin: external_exports.string().optional(),
+      model: external_exports.string().optional(),
+      maxTurns: external_exports.number().int().positive().optional(),
+      maxBudgetUsd: external_exports.number().positive().optional(),
+      timeoutMs: external_exports.number().int().positive().optional(),
+      baseUrl: external_exports.string().optional(),
+      apiKeyEnv: external_exports.string().optional(),
+      extraHeaders: external_exports.record(external_exports.string()).optional()
+    }).passthrough();
     remediateSchema = external_exports.object({
+      fixer: external_exports.enum(["llm", "claude-code"]).optional(),
+      claudeCode: claudeCodeSchema.optional(),
       minSeverity: external_exports.enum(["critical", "high", "moderate", "low"]).optional(),
       allowMajor: external_exports.boolean().optional(),
       maxAdvisories: external_exports.number().int().positive().optional(),
@@ -8070,7 +8163,8 @@ var init_config = __esm({
       triggers: triggersSchema.optional(),
       heal: healSchema.optional(),
       matrix: matrixSchema.optional(),
-      remediate: remediateSchema.optional()
+      remediate: remediateSchema.optional(),
+      security: external_exports.object({ semgrep: external_exports.object({ configs: external_exports.array(external_exports.string().min(1)).optional() }).passthrough().optional() }).passthrough().optional()
     }).passthrough();
     CONFIG_REL2 = path4.join(".specguard", "config.json");
   }

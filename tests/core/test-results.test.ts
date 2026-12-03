@@ -55,6 +55,15 @@ describe('test results', () => {
   });
 
   // [claims: capabilities/conformance-testing#normalised-results]
+  it('parses node:test junit output, whose top-level tests sit directly under <testsuites>', () => {
+    const rows = parseResults(fx('node-test-junit.xml'));
+    expect(rows.map((r) => `${r.title}:${r.status}`)).toEqual([
+      'top level passes:pass', 'top level skipped:skip', 'nested passes:pass', 'nested fails:fail',
+    ]);
+    expect(detectResultFormat(fx('node-test-junit.xml'))).toBe('junit');
+  });
+
+  // [claims: capabilities/conformance-testing#normalised-results]
   it('parses pytest-json-report', () => {
     const rows = parseResults(fx('pytest.json'));
     expect(rows.map((r) => r.status)).toEqual(['pass', 'fail', 'skip']);

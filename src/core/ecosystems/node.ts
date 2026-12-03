@@ -10,6 +10,7 @@ import { normalizeSeverity, severityFromCvss, type Advisory, type Candidate, typ
 import { candidatesFor, fingerprintFiles, hasFile, readJsonKeepFormat, readText, writeJsonKeepFormat } from './common.js';
 import { fixedFromRange, versionsIn } from './semver.js';
 import { runTool, type CommandRunner, type EcosystemAdapter, type EcosystemId } from './types.js';
+import { untrustedRepoMode } from '../untrusted-repo.js';
 
 const DEP_SECTIONS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const;
 
@@ -301,6 +302,8 @@ function makeNode(
             : yarnFlavor(repo) === 'berry'
               ? ['install', '--no-immutable']
               : ['install'];
+      // Untrusted repository: no lifecycle scripts (preinstall/postinstall of the project or any dependency).
+      if (untrustedRepoMode()) args.push(...(id === 'yarn' && yarnFlavor(repo) === 'berry' ? ['--mode=skip-build'] : ['--ignore-scripts']));
       const res = await runTool(run, cfg.bin, args, { cwd: repo, timeoutMs: 600_000 }, cfg.hint);
       return { ok: res.status === 0, output: `${res.stdout}${res.stderr}` };
     },

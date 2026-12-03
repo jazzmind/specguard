@@ -1,0 +1,80 @@
+#!/usr/bin/env node
+// Test double for the `claude` CLI. Copy it to a temp dir with a `fake.json` beside it:
+//   { "mode": "fix|not-fixable|edit-other-file|error|unchanged|crash|garbage|hang|write-newdir|write-node-modules|write-git-hooks|write-outside-then-not-fixable|symlink-target|write-claude-dir",
+//     "record": "<file to write argv/env/cwd/entries to>", "help": "full|no-restricted|no-tools|fail" }
+// (A sidecar file is used because the fixer passes an allowlisted environment, so no test variable would arrive.)
+const fs = require('node:fs');
+const path = require('node:path');
+
+const cfg = JSON.parse(fs.readFileSync(path.join(path.dirname(fs.realpathSync(__filename)), 'fake.json'), 'utf8'));
+const argv = process.argv.slice(2);
+// `--help` is the capability probe: print the flags the real CLI documents (or leave some out).
+if (argv[0] === '--help') {
+  if (cfg.help === 'fail') process.exit(1);
+  const lines = ['Usage: claude [options]', '  --tools <tools...>', '  --setting-sources <sources>'];
+  if (cfg.help !== 'no-safe-mode') lines.push('  --safe-mode');
+  if (cfg.help !== 'no-restricted') lines.push('  --restricted');
+  if (cfg.help === 'no-tools') lines.splice(1, 1);
+  process.stdout.write(lines.join('\n') + '\n');
+  process.exit(0);
+}
+if (cfg.record) {
+  const list = (d) => { try { return fs.readdirSync(d); } catch { return []; } };
+  const rec = { argv, env: process.env, cwd: process.cwd(), entries: list(process.cwd()), hasClaudeDir: fs.existsSync(path.join(process.cwd(), '.claude')), hasGitDir: fs.existsSync(path.join(process.cwd(), '.git')), hasNodeModules: fs.existsSync(path.join(process.cwd(), 'node_modules')), tmpdirExists: process.env.TMPDIR ? fs.existsSync(process.env.TMPDIR) : false };
+  fs.writeFileSync(cfg.record, JSON.stringify(rec, null, 2));
+}
+
+const i = argv.indexOf('--allowedTools');
+const rule = argv.slice(i + 1).find((a) => /^Edit\(.*\)$/.test(a));
+const target = rule ? rule.slice(5, -1).replace(/\\(.)/g, '$1') : null;
+const out = (o) => process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 3, session_id: 'fake-session', total_cost_usd: 0.0123, usage: { input_tokens: 1000, output_tokens: 200 }, modelUsage: {}, ...o }) + '\n');
+
+if (cfg.mode === 'error') {
+  out({ subtype: 'error_max_turns', is_error: true, result: 'ran out of turns' });
+  process.exit(0);
+}
+if (cfg.mode === 'not-fixable') {
+  out({ result: 'NOT_FIXABLE' });
+  process.exit(0);
+}
+if (cfg.mode === 'garbage') {
+  process.stdout.write('this is not json\n');
+  process.exit(0);
+}
+if (cfg.mode === 'hang') {
+  // Keep stdout open and ignore SIGTERM when asked, to exercise the kill escalation.
+  if (cfg.ignoreTerm) process.on('SIGTERM', () => {});
+  setInterval(() => {}, 1000);
+  return;
+}
+if (cfg.mode === 'crash') {
+  process.stderr.write('boom');
+  process.exit(3);
+}
+if (cfg.mode === 'unchanged') {
+  out({ result: 'looked, changed nothing' });
+  process.exit(0);
+}
+if (!target) {
+  out({ is_error: true, result: 'no Edit rule' });
+  process.exit(0);
+}
+if (cfg.mode === 'fix' || cfg.mode === 'edit-other-file') {
+  fs.appendFileSync(path.resolve(process.cwd(), target), '\n// fixed by fake claude\n');
+}
+if (cfg.mode === 'edit-other-file') {
+  fs.writeFileSync(path.resolve(process.cwd(), 'injected-by-agent.txt'), 'out of scope\n');
+}
+const put = (rel, text) => { const p = path.resolve(process.cwd(), rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); };
+if (cfg.mode === 'write-newdir') { put('newdir/x.js', 'x\n'); fs.appendFileSync(path.resolve(process.cwd(), target), '\n// fixed by fake claude\n'); }
+if (cfg.mode === 'write-node-modules') { put('node_modules/x/index.js', 'x\n'); fs.appendFileSync(path.resolve(process.cwd(), target), '\n// fixed by fake claude\n'); }
+if (cfg.mode === 'write-git-hooks') { put('.git/hooks/pre-commit', '#!/bin/sh\ntouch /tmp/hook-ran\n'); fs.appendFileSync(path.resolve(process.cwd(), target), '\n// fixed by fake claude\n'); }
+if (cfg.mode === 'write-claude-dir') { put('.claude/settings.json', '{}'); fs.appendFileSync(path.resolve(process.cwd(), target), '\n// fixed by fake claude\n'); }
+if (cfg.mode === 'write-outside-then-not-fixable') { put('injected-by-agent.txt', 'out of scope\n'); out({ result: 'NOT_FIXABLE' }); process.exit(0); }
+if (cfg.mode === 'symlink-target') {
+  // The agent replaces the target with a symlink to a file outside the copy.
+  const p = path.resolve(process.cwd(), target);
+  fs.rmSync(p);
+  fs.symlinkSync(cfg.symlinkTo || '/etc/hosts', p);
+}
+out({ result: 'fixed' });
