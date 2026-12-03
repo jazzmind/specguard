@@ -1,4 +1,5 @@
 import { refreshTeamStatus, resolveTeam, teamProjectUrl, teamStatus } from './team-status.js';
+import { mapLimit, canSkipWarm, WARM_CONCURRENCY } from './refresh-control.js';
 import { settingsLayers } from './settings.js';
 import { repositoryContent } from './repository-content.js';
 /**
@@ -96,11 +97,28 @@ export function teamLinks(root: string): { teamUrl?: string; teamProjectUrl?: st
   return team ? { teamUrl: team.url, teamProjectUrl: teamProjectUrl(team) } : {};
 }
 
+const warmed = new Map<string, { at: number; sig: string }>();
+
+/** Modification times of the folder's `.specguard/` config files; changes when its config does. */
+function configSignature(folder: string): string {
+  return ['config.json', 'workspace.json'].map((n) => {
+    try { return String(fs.statSync(path.join(folder, '.specguard', n)).mtimeMs); } catch { return '-'; }
+  }).join('|');
+}
+
 export async function warmProjectConfigs(): Promise<void> {
   const folders = new Set<string>((vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath));
   for (const repo of loadWorkspaceManifest()?.repos ?? []) folders.add(repo.absPath);
-  await Promise.all([...folders].map((f) => detectProjectConfig(f)));
-  await Promise.all([...folders].map(f => refreshTeamStatus(f, configDirFor(f), getWorkspaceManifestRoot(), settingsLayers(f).effective.server)));
+  const list = [...folders];
+  const now = Date.now();
+  // A folder resolved recently is not resolved again unless its `.specguard/` config changed.
+  await mapLimit(list, WARM_CONCURRENCY, async (f) => {
+    const sig = configSignature(f);
+    if (canSkipWarm(warmed.get(f), sig, now)) return;
+    warmed.set(f, { at: Date.now(), sig });
+    await detectProjectConfig(f);
+  });
+  await mapLimit(list, WARM_CONCURRENCY, (f) => refreshTeamStatus(f, configDirFor(f), getWorkspaceManifestRoot(), settingsLayers(f).effective.server));
 
 }
 

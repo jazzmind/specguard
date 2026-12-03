@@ -2,6 +2,15 @@
 
 All notable changes are documented here.
 
+## [0.7.4] — 2026-12-02
+
+### Fixed
+
+- fix(extension): a burst of spec-file events (for example a git worktree created inside an open folder) no longer starts a storm of CLI processes. Watcher events are debounced (2 s, at most 10 s under a steady stream) and refreshes run one at a time, with one follow-up run for events that arrive during a refresh.
+- fix(extension): events under `node_modules`, `.git`, `.claude/worktrees`, `data/upgrade`, your `files.watcherExclude` and the new `specguard.watchExclude` setting are ignored.
+- fix(extension): warm-up runs at most 3 CLI processes at once and skips a folder resolved in the last 30 s unless its `.specguard/` config changed.
+- fix(extension): `specguard.autoRefresh` takes effect without reloading the window.
+
 ## [0.2.0] — 2026-10-16
 
 ### ✨ New

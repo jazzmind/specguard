@@ -36,6 +36,7 @@ import {
   warmProjectConfigs,
   type WorkspaceRepo,
 } from './workspace-state.js';
+import { createRefreshScheduler } from './refresh-control.js';
 import { cachedProjectConfig, configDirFor, configFileFor, describeProjectConfig } from './project-config.js';
 import { contractMappingsEnabled, readConfigFile } from './contract-mappings.js';
 
@@ -114,8 +115,21 @@ export class CoverageProvider implements vscode.TreeDataProvider<CoverageTreeIte
     void vscode.commands.executeCommand('setContext', 'specguard.hasWorkspaceManifest', Boolean(getWorkspaceManifestRoot()));
   }
 
+  /** One refresh at a time and a debounce for automatic callers, so file events cannot start a process storm. */
+  private readonly _scheduler = createRefreshScheduler(() => this.loadCoverage());
+
+  /** Manual refresh: no debounce, but joins the single-flight (an extra run follows a running one). */
   refresh(): Promise<void> {
-    return this.loadCoverage();
+    return this._scheduler.runNow();
+  }
+
+  /** Automatic refresh (file watchers, setting and hub changes): debounced, then single-flight. */
+  requestRefresh(): void {
+    this._scheduler.request();
+  }
+
+  dispose(): void {
+    this._scheduler.dispose();
   }
 
   getTreeItem(element: CoverageTreeItem): vscode.TreeItem {

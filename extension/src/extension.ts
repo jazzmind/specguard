@@ -6,6 +6,7 @@ import { registerExperiencePanel } from './experience-panel.js';
  * and the status bar item. MCP registration for Cursor is also wired here.
  */
 import * as vscode from 'vscode';
+import { DEFAULT_WATCH_EXCLUDE, enabledGlobs, isExcludedPath } from './refresh-control.js';
 import { initSettings } from './settings.js';
 import { registerSettingsPanel } from './settings-panel.js';
 import { refreshDashboardSettings } from './dashboard/panel.js';
@@ -56,6 +57,13 @@ async function windowHasProject(): Promise<boolean> {
   return false;
 }
 
+/** Globs whose events are ignored: the user's `files.watcherExclude`, the built-in generated trees and `specguard.watchExclude`. */
+function watchExcludeGlobs(): string[] {
+  const own = vscode.workspace.getConfiguration('specguard').get<string[]>('watchExclude', DEFAULT_WATCH_EXCLUDE);
+  const user = enabledGlobs(vscode.workspace.getConfiguration('files').get<Record<string, unknown>>('watcherExclude'));
+  return [...DEFAULT_WATCH_EXCLUDE, ...(Array.isArray(own) ? own : []), ...user];
+}
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   initSettings(context.secrets);
   registerExperiencePanel(context);
@@ -68,14 +76,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // One connection to SpecGuard's API: the team server when configured and reachable, else a local `serve`.
   const hub = new ApiHub(context.secrets);
   context.subscriptions.push(
-    vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('specguard')) { refreshDashboardSettings(); void coverageProvider?.refresh(); } }),
-    context.secrets.onDidChange(() => { hub.reset(); refreshDashboardSettings(); void coverageProvider?.refresh(); }),
+    vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('specguard')) { refreshDashboardSettings(); coverageProvider?.requestRefresh(); } }),
+    context.secrets.onDidChange(() => { hub.reset(); refreshDashboardSettings(); coverageProvider?.requestRefresh(); }),
   );
   setHub(hub);
   context.subscriptions.push(
     hub,
     { dispose: () => setHub(undefined) },
-    hub.onDidChange(() => void coverageProvider?.refresh()),
+    hub.onDidChange(() => coverageProvider?.requestRefresh()),
     vscode.commands.registerCommand('specguard.signIn', async (selectedRoot?: string) => {
       const root = selectedRoot ?? getActiveWorkspaceRoot();
       if (root) await hub.signIn(root);
@@ -142,20 +150,36 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // Commands (includes specguard.updateProject)
   registerCommands(context, coverageProvider, statusBarItem);
 
-  // Auto-refresh on spec file changes
-  if (relevant && config.get<boolean>('autoRefresh', true)) {
-    const watcher = vscode.workspace.createFileSystemWatcher('**/specs/**/*.md');
-    watcher.onDidChange(() => coverageProvider?.refresh());
-    watcher.onDidCreate(() => coverageProvider?.refresh());
-    watcher.onDidDelete(() => coverageProvider?.refresh());
-    context.subscriptions.push(watcher);
-  }
+  // Auto-refresh on spec file changes: debounced and single-flight (see refresh-control.ts), generated trees ignored,
+  // and switched on or off live when `specguard.autoRefresh` changes.
+  let watcher: vscode.FileSystemWatcher | undefined;
+  const stopWatching = (): void => { watcher?.dispose(); watcher = undefined; };
+  const syncWatcher = (): void => {
+    const on = relevant && vscode.workspace.getConfiguration('specguard').get<boolean>('autoRefresh', true);
+    if (!on) { stopWatching(); return; }
+    if (watcher) return;
+    const w = vscode.workspace.createFileSystemWatcher('**/specs/**/*.md');
+    const onEvent = (uri: vscode.Uri): void => {
+      if (isExcludedPath(uri.fsPath, watchExcludeGlobs())) return;
+      coverageProvider?.requestRefresh();
+    };
+    w.onDidChange(onEvent);
+    w.onDidCreate(onEvent);
+    w.onDidDelete(onEvent);
+    watcher = w;
+  };
+  syncWatcher();
+  context.subscriptions.push(
+    { dispose: stopWatching },
+    { dispose: () => coverageProvider?.dispose() },
+    vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('specguard.autoRefresh')) syncWatcher(); }),
+  );
 
   // Initial coverage load (non-blocking)
   void coverageProvider.refresh();
 
   // Keep the workspace manifest in step with the open .code-workspace file.
-  watchCodeWorkspace(context, () => void coverageProvider?.refresh());
+  watchCodeWorkspace(context, () => coverageProvider?.requestRefresh());
 
   // Nothing below is for a window that has no SpecGuard project (the extension also starts on `onStartupFinished`).
   if (!relevant) return;
