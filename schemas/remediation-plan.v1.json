@@ -314,6 +314,49 @@
             ],
             "additionalProperties": false
           },
+          "triage": {
+            "description": "A model's first-pass judgement of a code finding. Advisory only: it never dismisses an item.",
+            "type": "object",
+            "properties": {
+              "verdict": {
+                "type": "string",
+                "enum": [
+                  "true-positive",
+                  "false-positive",
+                  "uncertain"
+                ]
+              },
+              "fixable": {
+                "description": "Whether a small, local code change would plausibly fix it.",
+                "type": "boolean"
+              },
+              "confidence": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              "rationale": {
+                "type": "string"
+              },
+              "model": {
+                "description": "The model that judged it.",
+                "type": "string"
+              },
+              "at": {
+                "description": "ISO 8601 timestamp.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "verdict",
+              "fixable",
+              "confidence",
+              "rationale",
+              "model",
+              "at"
+            ],
+            "additionalProperties": {}
+          },
           "externalRef": {
             "description": "Id of this item in an external tracker.",
             "type": "string"

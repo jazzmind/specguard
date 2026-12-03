@@ -8,6 +8,7 @@ import { runSecurity } from '../../pipelines/security.js';
 import { planList, planSetStatus, planShow } from '../../pipelines/team.js';
 import { runSecurityFix, type SecurityFixOpts } from '../../pipelines/security-fix.js';
 import { runSecurityScan } from '../../pipelines/security-scan.js';
+import { runSecurityTriage } from '../../pipelines/security-triage.js';
 import type { Severity } from '../../core/advisory.js';
 
 import { loadCliConfig, outputResult, type GlobalOpts } from './helpers.js';
@@ -50,6 +51,13 @@ export async function securityScanCommand(opts: GlobalOpts & { minSeverity?: str
 export async function securityFixCommand(opts: GlobalOpts & SecurityFixOpts): Promise<void> {
   const config = await loadCliConfig(opts);
   outputResult(await runSecurityFix(config, opts), opts);
+}
+
+export async function securityTriageCommand(opts: GlobalOpts & { plan?: string; item?: string; max?: string | number; minSeverity?: string }): Promise<void> {
+  const config = await loadCliConfig(opts);
+  const max = opts.max === undefined ? undefined : Number(opts.max);
+  if (max !== undefined && (!Number.isInteger(max) || max < 0)) throw new Error('--max must be a non-negative integer');
+  outputResult(await runSecurityTriage(config, { planId: opts.plan, item: opts.item, max, minSeverity: opts.minSeverity as Severity | undefined }), opts);
 }
 
 export async function securityPlanListCommand(opts: GlobalOpts): Promise<void> {

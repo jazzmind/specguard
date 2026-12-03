@@ -27,6 +27,7 @@ sources:
   - "src/core/auto-merge-policy.ts"
   - "src/core/sarif.ts"
   - "src/core/finding-taxonomy.ts"
+  - "src/pipelines/security-triage.ts"
 tests:
   - "tests/pipelines/security.test.ts"
   - "tests/core/finding-taxonomy.test.ts"
@@ -43,6 +44,7 @@ tests:
   - "tests/pipelines/security-plan.test.ts"
   - "tests/pipelines/finding-links.test.ts"
   - "tests/pipelines/claude-code-fix.test.ts"
+  - "tests/pipelines/security-triage.test.ts"
 docs:
   - "README.md"
   - "docs/guide/reference/security-and-remediation.md"
@@ -64,6 +66,7 @@ history:
   - 2026-11-25-a-fix-is-linked-by-the-same-key-the-reme
   - 2026-12-03-finding-category-and-cwe-classification
   - 2026-12-03-claude-code-headless-as-an-optional-code
+  - 2026-12-03-llm-triage-before-fixing
 ---
 
 # Security Scanning and Remediation
@@ -107,6 +110,9 @@ This capability finds security problems in code, dependencies, secrets and the s
 - [ ] `security scan --sarif [file]` also writes the unresolved items of the plan as SARIF 2.1.0 (default `.specguard/security/scan.sarif`): one result per item with a level from its severity, a `security-severity` score, the item id as a stable fingerprint so GitHub tracks one alert per item, and its files and line as locations; fixed, verified and won't-fix items are left out so their alerts close <!-- claim: sarif-export -->
 - [ ] Every finding is classified by weakness class (`injection`, `xss`, `path-traversal`, `ssrf`, `deserialization`, `crypto`, `authn`, `authz`, `secrets`, `misconfig`, `vulnerable-dependency` or `other`) and, when known, CWE and OWASP ids, so reports and cost attribution can group by issue type: Semgrep's `extra.metadata.cwe` and `owasp` are read (a string or a list, reduced to ids such as `CWE-89` and `A03:2021`), a CWE maps to a class through one table, a rule id's keywords are the fallback, gitleaks findings are `secrets` with CWE-798, advisories are `vulnerable-dependency`, and anything else is `other`; a plan item's `category` is the highest-ranked class among its findings (secrets, injection, deserialization, ssrf, path-traversal, authz, authn, xss, crypto, vulnerable-dependency, misconfig, other) with their CWE and OWASP ids; the field is optional on finding references and items, the schema stays version 1 so earlier plans still validate, the category is never part of a fingerprint, and `security plan show` prints it <!-- claim: finding-category -->
 - [ ] The SARIF export tags each rule with `security`, the item type, the class and `external/cwe/cwe-<n>` for each CWE, so code scanning can filter by weakness, and each result carries its class <!-- claim: finding-category-sarif -->
+- [ ] `security triage [--plan] [--item] [--max N] [--min-severity]` has a fast model (pipeline `security-triage`, tier `fast`) judge each open code item found by Semgrep, highest severity first: it is sent the rule id, weakness class and CWE, and severity as plain text, and about 40 lines of source around the finding (clamped to the file, capped in size) plus the detector message, both fenced as untrusted data; the answer (`verdict` true-positive, false-positive or uncertain, `fixable`, `confidence` 0..1, `rationale` of at most 500 characters) is stored on the item as `triage` with the model and time, each call carries the gateway labels phase `triage`, rule, category, severity and item, a fixable true positive moves `open` to `planned` with the history note `triage: true-positive (conf 0.x)`, secret, dependency, spec and plugin items are skipped, and with no model (`llm.provider: none`) the items are left untouched, a message says so and the command exits 1; the `triage` field is optional and the schema stays version 1, so earlier plans validate <!-- claim: security-triage -->
+- [ ] Triage never dismisses a finding: a false-positive or uncertain verdict, a low confidence or a failed call leaves the item `open` with its verdict recorded, and only a person (`security plan set-status`) moves an item to `wont-fix` <!-- claim: triage-never-dismisses -->
+- [ ] `security fix --triaged` takes only items whose triage verdict is true-positive and fixable; untriaged items and other verdicts are left alone <!-- claim: fix-triaged-only -->
 - [ ] Auto-merge of a remediation pull request is decided by one pure policy, and every condition must hold: `remediate.autoMerge.enabled` and `--auto-merge` are both set; the change is a dependency fix touching only manifests and lockfiles; the bump is a patch, or a minor at version 1.0 or later (never a major or unknown bump, never a package on `denyPackages`); the verdict is PRESERVED with no reasons and at least one test was selected; every claim proven in any layer before the change is proven in that layer again afterwards; risk is low and the breaking-change analysis is clean; each failed condition is listed, written to the report and posted as a pull request comment <!-- claim: auto-merge-policy -->
 - [ ] When the policy allows it, the pull request is not merged at once: `gh pr merge --auto --squash` is requested only after the base branch is confirmed to have required status checks (an unprotected branch, or one whose protection cannot be read, is refused), and a failed request is reported as not armed; draft pull requests and code fixes are never auto-merged <!-- claim: auto-merge-enforcement -->
 - [ ] `remediate` records test evidence by layer the way `results ingest` does, keeps what a layer proved that its test command never reaches (a browser proof is not swept to unexercised), and reports claims proven in some layer before a change and not after it, so a dependency bump that only the unit tests could re-prove is not auto-merged <!-- claim: remediate-layer-aware -->

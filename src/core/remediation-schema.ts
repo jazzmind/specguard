@@ -34,6 +34,17 @@ export const FindingCategorySchema = z.object({
   owasp: z.array(z.string()).optional().describe('OWASP Top 10 ids, such as `A03:2021`.'),
 });
 
+export const TRIAGE_VERDICTS = ['true-positive', 'false-positive', 'uncertain'] as const;
+
+export const TriageSchema = z.looseObject({
+  verdict: z.enum(TRIAGE_VERDICTS),
+  fixable: z.boolean().describe('Whether a small, local code change would plausibly fix it.'),
+  confidence: z.number().min(0).max(1),
+  rationale: z.string(),
+  model: z.string().describe('The model that judged it.'),
+  at: z.string().describe('ISO 8601 timestamp.'),
+});
+
 export const FindingRefSchema = z.looseObject({
   id: z.string().describe('Stable id of the finding in its detector, such as an advisory id or a rule id plus location.'),
   detector: z.enum(DETECTORS),
@@ -74,6 +85,7 @@ export const PlanItemSchema = z.looseObject({
   status: z.enum(ITEM_STATUSES),
   statusHistory: z.array(StatusChangeSchema),
   category: FindingCategorySchema.optional().describe('The highest-ranked class across the item\'s findings, with their CWE and OWASP ids. Never part of the fingerprint.'),
+  triage: TriageSchema.optional().describe('A model\'s first-pass judgement of a code finding. Advisory only: it never dismisses an item.'),
   externalRef: z.string().optional().describe('Id of this item in an external tracker.'),
   fingerprint: z.string().describe('Hash of the finding; equal fingerprints across scans are the same item.'),
 });

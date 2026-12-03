@@ -85,6 +85,7 @@ export function carryOver(previous: RemediationPlan | null, fresh: PlanItem[], n
       status: reopen ? 'open' : old.status,
       statusHistory: reopen ? [...old.statusHistory, { status: 'open', at: now, by: 'specguard', note: `detected again after it was marked ${old.status}` }] : old.statusHistory,
       externalRef: old.externalRef ?? item.externalRef,
+      ...(old.triage ? { triage: old.triage } : {}),
     });
   }
   for (const old of previous.items) {
