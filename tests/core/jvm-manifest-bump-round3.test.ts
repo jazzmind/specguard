@@ -133,3 +133,25 @@ describe('the gate caps long package names', () => {
     expect(Math.max(...d.failed.map((x) => x.length))).toBeLessThan(LIMIT * 2);
   });
 });
+
+describe('a string template spanning lines is refused', () => {
+  const file = (v: string): string => `dependencies {\n  implementation("g:a:1.0.0")\n}\nval s = "\${\n'"'}" // implementation("g:a:${v}")\n`;
+  // [claims: capabilities/jvm-manifest-bumps#gradle-comments-ignored]
+  it.each(['build.gradle', 'build.gradle.kts'])('refused in %s', (name) => {
+    const r = classifyJvmManifest(name, file('1.0.0'), file('1.0.1'));
+    expect(r.changes).toEqual([]);
+    expect(worstJvmBump([r]).bump).toBe('unknown');
+  });
+  // [claims: capabilities/jvm-manifest-bumps#gradle-brace-line-bounded]
+  it('many "${${ openers stay linear', () => {
+    const run = (n: number): number => {
+      const t = performance.now();
+      classifyJvmManifest('build.gradle', live, live + ('"${${'.repeat(800) + '\n').repeat(n / 800));
+      return performance.now() - t;
+    };
+    run(100);
+    const small = run(8_000);
+    const full = run(160_000);
+    expect(full).toBeLessThan(Math.max(small, 20) * 40);
+  });
+});

@@ -429,14 +429,17 @@ function blankComments(src: string, kotlin: boolean): { text: string; nested: bo
       for (i += 1; i < src.length && src[i] !== ch && src[i] !== '\n'; i += 1) {
         if (src[i] === '\\' && src[i + 1] !== '\n') i += 1;
         else if (src[i] === '$' && src[i + 1] === '{') {
-          // A `${...}` template may hold quotes of its own; one that does is ambiguous.
+          // A `${...}` template may hold quotes of its own; one that does, or that spans lines, is ambiguous.
           const nl = src.indexOf('\n', i);
           const stop = nl === -1 ? src.length : nl;
           let end = i + 2;
           while (end < stop && src[end] !== '}') end += 1;
-          if (end < stop) {
-            if (/["'{]/.test(src.slice(i + 2, end))) nested = true;
-            else i = end;
+          if (end < stop && !/["'{]/.test(src.slice(i + 2, end))) i = end;
+          else {
+            // Quotes inside the template, or a template that runs past the end of its line: ambiguous, so refuse and skip the line.
+            nested = true;
+            i = stop;
+            break;
           }
         }
       }
@@ -497,7 +500,7 @@ function readGradle(raw: string, kotlin: boolean): Gradle {
 function classifyGradle(before: string, after: string, c: Collector, kotlin: boolean): void {
   const a = readGradle(before, kotlin);
   const b = readGradle(after, kotlin);
-  if (a.nestedComment || b.nestedComment) return c.refuse('the file has a nested block comment, a triple-quoted string, or a quote inside a string template, which Groovy and Kotlin read differently, so the parser does not guess what is commented out');
+  if (a.nestedComment || b.nestedComment) return c.refuse('the file has a nested block comment, a triple-quoted string, or a string template that holds a quote or spans lines, which Groovy and Kotlin read differently, so the parser does not guess what is commented out');
 
   const resolver = (g: Gradle, pkg: string, touched: string[] = []) => (value: string): string | undefined => {
     let bad = false;
