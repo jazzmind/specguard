@@ -50,8 +50,8 @@ import { findingIdsForKeys, linkKeysForRemediateItem, renderFindingLinksBlock, r
 import { renderPrBody } from './report.js';
 import { importingFiles, loadRegistryAt, selectTests, specsForFiles, type Selection } from './select-tests.js';
 import { armAutoMerge, ship } from './ship.js';
-import { autoMergeDecision, trustRungFromConfig } from '../../core/auto-merge-policy.js';
-import { findingGoneFrom, intentApprovedFromRepo, lockfilesFromDiff, manifestsFromDiff } from './gate-inputs.js';
+import { autoMergeDecision } from '../../core/auto-merge-policy.js';
+import { baseFactsFrom, findingGoneFrom, intentApprovedFromRepo, lockfilesFromDiff, manifestsFromDiff, sourcesOfAdvisories } from './gate-inputs.js';
 import { installProject, projectEcosystems } from './steps.js';
 import { resolveUserLedger } from './ledger.js';
 import { verifyPatched } from './verify.js';
@@ -403,14 +403,14 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
     rep.selectedTests = { claimTagged: selection.claimTagged, importing: selection.importing, total: selection.ids.length, files: selection.files };
 
     // What the re-detection saw, and whether every detector ran: the auto-merge gate needs both.
-    let redetected: { advisories: Advisory[]; complete: boolean } | undefined;
+    let redetected: { advisories: Advisory[]; complete: boolean; sources: string[] } | undefined;
     const redetect = async (): Promise<Advisory[]> => {
       if (item.changeType === 'code') {
         const after = await (deps.sast ?? ((d: string) => sast.run(d, undefined, { disableNosem: true })))(projectDir);
         return after.findings.map((f) => pseudoAdvisory({ kind: 'sast', ruleId: f.ruleId, path: path.relative(wt!.dir, path.resolve(projectDir, f.path.replace(/^\/src\//, ''))).split(path.sep).join('/'), message: f.message, severity: ((): Severity => (f.severity?.toUpperCase() === 'ERROR' ? 'high' : f.severity?.toUpperCase() === 'WARNING' ? 'moderate' : 'low'))() }));
       }
       const det = await detectDependencyAdvisories(projectDir, { run: deps.run, useOsv: cfg.osv });
-      redetected = { advisories: det.advisories, complete: det.warnings.length === 0 && det.sources.length > 0 };
+      redetected = { advisories: det.advisories, complete: det.warnings.length === 0 && det.sources.length > 0, sources: det.sources };
       return det.advisories;
     };
 
@@ -514,19 +514,23 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
     if (shipped.pushed && shipped.prUrl && !shipped.draft && opts.autoMerge) {
       const changedPaths = rep.changedFiles.map((f) => f.path);
       const selectedIds = new Set(selection.ids);
-      const intentApproved = await intentApprovedFromRepo({ ...c.config, rootDir: root }, c.baseline.tests.filter((t) => selectedIds.has(testId(t)))).catch(() => undefined);
+      // Approvals, the trust rung and the lockfile baseline come from the base branch's commit, never from the invoking working tree.
+      const baseFacts = baseFactsFrom(deps.git, c.gitTop, wt.dir, c.relRoot, c.config, shipped.base ?? cfg.baseBranch ?? 'main', shipped.commit);
+      const intentApproved = await intentApprovedFromRepo({ ...c.config, rootDir: root }, c.baseline.tests.filter((t) => selectedIds.has(testId(t))), baseFacts?.history);
       const decision = autoMergeDecision({
         configEnabled: cfg.autoMerge?.enabled === true,
         flag: opts.autoMerge === true,
         changeType: item.changeType,
         changedFiles: changedPaths,
-        candidate: { ...item.candidate, advisoryIds: item.advisories.flatMap((a) => [a.id, ...a.aliases]) },
+        candidate: { ...item.candidate, advisoryIds: item.advisories.flatMap((a) => [a.id, ...a.aliases]), advisorySources: sourcesOfAdvisories(item.advisories) },
         shippedHead: shipped.commit,
         findingGone: findingGoneFrom(redetected, shipped.commit),
         intentApproved,
-        lockfiles: lockfilesFromDiff(deps.git, wt.dir, shipped.commit, changedPaths),
-        manifests: manifestsFromDiff(deps.git, wt.dir, shipped.commit, changedPaths),
-        trustRung: trustRungFromConfig(cfg.autoMerge),
+        baseCommit: baseFacts?.baseCommit,
+        startedFrom: baseFacts?.startedFrom,
+        lockfiles: baseFacts ? lockfilesFromDiff(deps.git, wt.dir, baseFacts.baseCommit, shipped.commit, changedPaths) : undefined,
+        manifests: baseFacts ? manifestsFromDiff(deps.git, wt.dir, baseFacts.baseCommit, shipped.commit, changedPaths) : undefined,
+        trustRung: baseFacts?.trustRung,
         denyPackages: cfg.autoMerge?.denyPackages,
         allowMinor: cfg.autoMerge?.allowMinor,
         verdict: out.verdict.verdict,

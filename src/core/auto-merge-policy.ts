@@ -4,7 +4,7 @@
  * Every condition must hold. The policy is pure: `remediate` gathers the facts, this decides, and the
  * decision with every reason is written to the report and the pull request body.
  *
- * Spec: specs/capabilities/security-and-remediation.md
+ * Spec: specs/capabilities/auto-merge-gate.md (the four gate inputs) and specs/capabilities/security-and-remediation.md
  */
 import path from 'node:path';
 
@@ -25,6 +25,18 @@ export const isManifestFile = (file: string): boolean => {
 };
 
 const LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'poetry.lock', 'uv.lock', 'Pipfile.lock', 'Cargo.lock', 'go.sum']);
+
+/** The lockfiles that pin the packages a manifest declares, by manifest name. A manifest not listed has none this gate reads. */
+const LOCKFILES_OF: Record<string, readonly string[]> = {
+  'package.json': ['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock'],
+  'Cargo.toml': ['Cargo.lock'],
+  'pyproject.toml': ['poetry.lock', 'uv.lock'],
+  'go.mod': ['go.sum'],
+  Pipfile: ['Pipfile.lock'],
+};
+
+/** The lockfile names of the same ecosystem as `manifest`: none for a file this gate knows no lockfile for (`requirements.txt`). */
+export const lockfilesOfManifest = (manifest: string): readonly string[] => LOCKFILES_OF[path.posix.basename(manifest.replace(/\\/g, '/'))] ?? [];
 
 export const isLockfile = (file: string): boolean => LOCKFILES.has(path.posix.basename(file.replace(/\\/g, '/')));
 
@@ -150,11 +162,20 @@ export interface AutoMergeInput {
     mode?: 'direct' | 'override';
     /** Every id the item's advisories go by: the re-scan must report none of them. */
     advisoryIds?: string[];
+    /** The detectors that reported the item's advisories (an advisory's `source` split on commas): the re-scan must include each. */
+    advisorySources?: string[];
   };
   /** The commit that will merge. The re-scan must have run at this commit. */
   shippedHead?: string;
   /** The advisory ids still reported when `scannedHead` was scanned again. Undefined when the re-scan did not run. */
-  findingGone?: { scannedHead: string; remaining: string[] };
+  findingGone?: { scannedHead: string; remaining: string[]; scannedSources?: string[] };
+  /**
+   * The base branch's commit, and the commit the remediation worktree started from. Approvals, the trust rung and the
+   * lockfile baseline come from the base commit; if the worktree started anywhere else (unpushed local commits), the
+   * change was built on something nobody reviewed, and it is refused.
+   */
+  baseCommit?: string;
+  startedFrom?: string;
   /** The claims proven by the selected tests, and those not approved at their current wording. */
   intentApproved?: { claims: string[]; unapproved: string[] };
   /** Before and after text of every changed lockfile. */
@@ -247,7 +268,13 @@ export function autoMergeDecision(i: AutoMergeInput): AutoMergeDecision {
     if (!scannedHead || scannedHead !== i.shippedHead) no(`the advisory was re-scanned at ${scannedHead || 'no commit'}, not at the shipped commit ${i.shippedHead ?? 'unknown'}`);
     const ids = i.candidate.advisoryIds ?? [];
     if (ids.length === 0) no('the item names no advisory id to look for in the re-scan');
-    const still = ids.filter((id) => remaining.includes(id));
+    const wanted = i.candidate.advisorySources ?? [];
+    if (wanted.length === 0) no('the item does not say which detector reported it, so the re-scan cannot be matched to it');
+    const ran = new Set(i.findingGone.scannedSources ?? []);
+    const missing = wanted.filter((w) => !ran.has(w));
+    if (missing.length > 0) no(`the re-scan did not run ${missing.join(', ')}, the detector that reported the advisory`);
+    const left = new Set(remaining.map((r) => r.toUpperCase()));
+    const still = ids.filter((id) => left.has(id.toUpperCase()));
     if (still.length > 0) no(`${still.join(', ')} is still reported when the pull request head is scanned again`);
   }
 
@@ -258,8 +285,12 @@ export function autoMergeDecision(i: AutoMergeInput): AutoMergeDecision {
     if (unapproved.length > 0) no(`claims not approved at their current wording: ${unapproved.slice(0, 5).join(', ')}${unapproved.length > 5 ? `, and ${unapproved.length - 5} more` : ''}`);
   }
 
+  if (!i.baseCommit) no('the base branch commit was not read, so the approvals, trust rung and lockfile baseline cannot be taken from it');
+  else if (i.startedFrom !== i.baseCommit) no(`the remediation started from ${i.startedFrom ?? 'an unknown commit'}, not the base branch commit ${i.baseCommit}: unpushed local commits are never auto-merged`);
+
   if (!i.lockfiles) no('lockfiles not supplied: a new transitive package cannot be ruled out');
   else {
+    const readable = new Set<string>();
     for (const f of i.changedFiles.filter(isLockfile)) {
       const t = i.lockfiles.find((l) => l.file === f);
       if (!t) {
@@ -274,6 +305,16 @@ export function autoMergeDecision(i: AutoMergeInput): AutoMergeDecision {
       }
       const added = [...after.names].filter((n) => !before.names.has(n));
       if (added.length > 0) no(`${f} adds ${added.length} package(s) nobody chose: ${added.slice(0, 3).join(', ')}${added.length > 3 ? ', ...' : ''}`);
+      // A name that was already there but now comes from somewhere else is a different package under the same name.
+      const moved = [...after.names].filter((n) => before.names.has(n) && [...(after.sources.get(n) ?? [])].some((s) => !(before.sources.get(n) ?? new Set<string>()).has(s)));
+      if (moved.length > 0) no(`${f} changes where ${moved.length} existing package(s) come from: ${moved.slice(0, 3).join(', ')}${moved.length > 3 ? ', ...' : ''}`);
+      readable.add(f);
+    }
+    // A manifest change is only as good as the lockfile that pins it: it must come with a readable one of its own ecosystem.
+    for (const m of i.changedFiles.filter((x) => isManifestFile(x) && !isLockfile(x) && !isJvmManifestFile(x))) {
+      const dir = path.posix.dirname(m.replace(/\\/g, '/'));
+      const pinned = i.changedFiles.some((l) => path.posix.dirname(l.replace(/\\/g, '/')) === dir && lockfilesOfManifest(m).includes(path.posix.basename(l.replace(/\\/g, '/'))) && readable.has(l));
+      if (!pinned) no(`${m} changed without a readable lockfile of its ecosystem in the same directory changing with it, so what it pulls in cannot be checked`);
     }
   }
 

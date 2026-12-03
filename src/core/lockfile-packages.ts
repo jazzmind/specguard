@@ -9,9 +9,23 @@ import path from 'node:path';
 
 import { parse as parseYaml } from 'yaml';
 
-export type LockfileResult = { ok: true; names: Set<string> } | { ok: false; reason: string };
+/**
+ * `names` are the packages the lockfile installs, under the name each is published as (an alias reads as its target).
+ * `sources` maps each name to where it comes from, version removed, so a bump keeps its source and a swap changes it;
+ * an empty string stands for "no source recorded".
+ */
+export type LockfileResult = { ok: true; names: Set<string>; sources: Map<string, Set<string>> } | { ok: false; reason: string };
 
-const names = (set: Iterable<string>): LockfileResult => ({ ok: true, names: new Set(set) });
+const found = (set: Iterable<string>, sources: Map<string, Set<string>> = new Map()): LockfileResult => ({ ok: true, names: new Set(set), sources });
+const addSource = (m: Map<string, Set<string>>, name: string, source: string): void => void m.set(name, (m.get(name) ?? new Set<string>()).add(source));
+
+/** A source with the version taken out: `.../ms/-/ms-2.1.3.tgz#sha` and `.../ms/-/ms-2.1.4.tgz` are both `.../ms`. */
+export function sourceKey(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const noFragment = raw.replace(/#.*$/, '').trim();
+  const at = noFragment.indexOf('/-/');
+  return at >= 0 ? noFragment.slice(0, at) : noFragment;
+}
 const unreadable = (file: string, why: string): LockfileResult => ({ ok: false, reason: `${file}: ${why}` });
 
 function npmLock(file: string, text: string): LockfileResult {
@@ -26,18 +40,29 @@ function npmLock(file: string, text: string): LockfileResult {
     return unreadable(file, 'only lockfileVersion 2 and 3 with a packages map are read');
   }
   const out = new Set<string>();
-  for (const [key, value] of Object.entries(o.packages as Record<string, { name?: unknown } | null>)) {
+  const sources = new Map<string, Set<string>>();
+  for (const [key, value] of Object.entries(o.packages as Record<string, { name?: unknown; resolved?: unknown } | null>)) {
     if (key === '') continue;
     const marker = key.lastIndexOf('node_modules/');
-    if (marker >= 0) out.add(key.slice(marker + 'node_modules/'.length));
-    else out.add(typeof value?.name === 'string' ? value.name : key); // a workspace package
+    const pathName = marker >= 0 ? key.slice(marker + 'node_modules/'.length) : key;
+    // An aliased package sits under the alias's path and names its real package in `name`: the real one is what installs.
+    const name = typeof value?.name === 'string' && value.name !== '' ? value.name : pathName;
+    out.add(name);
+    addSource(sources, name, sourceKey(value?.resolved));
   }
-  return names(out);
+  return found(out, sources);
 }
 
-/** `/lodash@4.17.21`, `@scope/pkg@1.0.0(react@18.0.0)` (v6+) or `/@scope/pkg/1.0.0` (v5) -> the package name. */
+/**
+ * `/lodash@4.17.21`, `@scope/pkg@1.0.0(react@18.0.0)` (v6+), `ms@npm:evil-ms@9.0.0` (an alias) or
+ * `/@scope/pkg/1.0.0_react@18.0.0` (v5, with a peer suffix) -> the package name.
+ */
 function pnpmName(key: string): string | undefined {
-  const bare = key.replace(/^\//, '').replace(/\(.*$/, '');
+  const v5 = /^\/((?:@[^/@]+\/)?[^/@]+)\/v?\d/.exec(key);
+  if (v5) return v5[1];
+  let bare = key.replace(/^\//, '').replace(/\(.*$/, '');
+  const alias = bare.indexOf('@npm:');
+  if (alias > 0) bare = bare.slice(alias + '@npm:'.length);
   const at = bare.indexOf('@', 1);
   if (at > 0) return bare.slice(0, at);
   const slash = bare.lastIndexOf('/');
@@ -54,32 +79,63 @@ function pnpmLock(file: string, text: string): LockfileResult {
   const o = doc as { lockfileVersion?: unknown; packages?: unknown; snapshots?: unknown } | null;
   if (!o || typeof o !== 'object' || o.lockfileVersion === undefined) return unreadable(file, 'no lockfileVersion');
   const out = new Set<string>();
+  const sources = new Map<string, Set<string>>();
   for (const section of [o.packages, o.snapshots]) {
     if (section === undefined || section === null) continue;
     if (typeof section !== 'object') return unreadable(file, 'packages is not a map');
-    for (const key of Object.keys(section)) {
+    for (const [key, value] of Object.entries(section as Record<string, { resolution?: { tarball?: unknown; repo?: unknown; directory?: unknown } } | null>)) {
       const name = pnpmName(key);
       if (!name) return unreadable(file, `cannot read the package in ${key}`);
       out.add(name);
+      const r = value?.resolution;
+      if (r) addSource(sources, name, sourceKey(r.tarball ?? r.repo ?? r.directory));
     }
   }
-  return names(out);
+  return found(out, sources);
+}
+
+/** The package a yarn lock key such as `ms@^2`, `ms@npm:^2` or `ms@npm:evil-ms@^9` installs; an alias reads as its target. */
+function yarnTarget(spec: string): string | undefined {
+  const at = spec.indexOf('@', 1);
+  if (at <= 0) return undefined;
+  const range = spec.slice(at + 1);
+  if (!range.startsWith('npm:')) return spec.slice(0, at);
+  const target = range.slice('npm:'.length);
+  if (/^(?:[\^~<>=*|]|v?\d|[xX](?:$|\.))/.test(target) || target === '') return spec.slice(0, at); // a version range: the key's own name
+  const t = target.indexOf('@', 1);
+  return t > 0 ? target.slice(0, t) : target;
 }
 
 function yarnLock(file: string, text: string): LockfileResult {
   const out = new Set<string>();
+  const sources = new Map<string, Set<string>>();
+  let current: string[] = [];
   for (const line of text.split(/\r?\n/)) {
-    if (line.trim() === '' || line.startsWith('#') || /^\s/.test(line)) continue;
-    if (line === '__metadata:') continue;
+    if (line.trim() === '' || line.startsWith('#')) continue;
+    if (/^\s/.test(line)) {
+      const src = /^\s+(?:resolved\s+"([^"]*)"|resolution:\s*"?([^"]*)"?)\s*$/.exec(line);
+      if (src) {
+        // berry `ms@npm:2.1.3`: drop the version, keep `ms@npm`
+        const berry = src[2]?.replace(/^(.+?@npm):[^@]*$/, '$1');
+        for (const n of current) addSource(sources, n, sourceKey(src[1] ?? berry));
+      }
+      continue;
+    }
+    if (line === '__metadata:') {
+      current = [];
+      continue;
+    }
     if (!line.endsWith(':')) return unreadable(file, `unexpected line: ${line.slice(0, 40)}`);
+    current = [];
     for (const raw of line.slice(0, -1).split(',')) {
       const spec = raw.trim().replace(/^"|"$/g, '');
-      const at = spec.indexOf('@', 1);
-      if (at <= 0) return unreadable(file, `cannot read the package in ${line.slice(0, 40)}`);
-      out.add(spec.slice(0, at));
+      const name = yarnTarget(spec);
+      if (!name) return unreadable(file, `cannot read the package in ${line.slice(0, 40)}`);
+      out.add(name);
+      current.push(name);
     }
   }
-  return names(out);
+  return found(out, sources);
 }
 
 const pythonName = (n: string): string => n.toLowerCase().replace(/[-_.]+/g, '-');
@@ -110,7 +166,7 @@ function tomlLock(file: string, text: string, normalize: (n: string) => string):
     }
   }
   if (open && !named) return unreadable(file, 'a [[package]] table has no name');
-  return names(out);
+  return found(out);
 }
 
 function goSum(file: string, text: string): LockfileResult {
@@ -121,13 +177,14 @@ function goSum(file: string, text: string): LockfileResult {
     if (f.length !== 3 || !f[2]!.startsWith('h1:')) return unreadable(file, `unexpected line: ${line.slice(0, 40)}`);
     out.add(f[0]!);
   }
-  return names(out);
+  return found(out);
 }
 
 /** Package names in the lockfile `file` (any directory) with content `text`; unreadable for any other file or malformed text. */
 export function lockfilePackages(file: string, text: string): LockfileResult {
   switch (path.posix.basename(file.replace(/\\/g, '/'))) {
     case 'package-lock.json':
+    case 'npm-shrinkwrap.json':
       return npmLock(file, text);
     case 'pnpm-lock.yaml':
       return pnpmLock(file, text);

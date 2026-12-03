@@ -12,7 +12,8 @@ import { parseClaimRef } from '../../core/claims.js';
 import { isLockfile, isManifestFile, type AutoMergeInput } from '../../core/auto-merge-policy.js';
 import { isJvmManifestFile } from '../../core/jvm-manifest-bump.js';
 import type { HistoryEntry } from '../../core/history.js';
-import { listHistory } from '../../core/history.js';
+import { historyDir, parseHistoryEntry } from '../../core/history.js';
+import path from 'node:path';
 import { buildSpecGraph } from '../../core/spec-graph.js';
 import type { SpecGuardConfig } from '../../core/types.js';
 import type { Exec } from './types.js';
@@ -25,10 +26,19 @@ type Texts = NonNullable<AutoMergeInput['lockfiles']>;
  * `remaining` is every advisory the re-detection reported at `commit`. Nothing when the re-detection did not run
  * to completion (a detector was missing or failed): an empty list would read as "gone".
  */
-export function findingGoneFrom(redetected: { advisories: Advisory[]; complete: boolean } | undefined, commit: string): FindingGone | undefined {
+export function findingGoneFrom(redetected: { advisories: Advisory[]; complete: boolean; sources?: string[] } | undefined, commit: string): FindingGone | undefined {
   if (!redetected?.complete) return undefined;
-  return { scannedHead: commit, remaining: redetected.advisories.flatMap((a) => [a.id, ...a.aliases]) };
+  return { scannedHead: commit, remaining: redetected.advisories.flatMap((a) => [a.id, ...a.aliases]), scannedSources: scannedSources(redetected.sources ?? []) };
 }
+
+/** The detector names an advisory's `source` can carry, for each detector the re-scan reports having run. */
+export function scannedSources(ran: string[]): string[] {
+  const alias: Record<string, string> = { 'go-audit': 'govulncheck', 'poetry-audit': 'pip-audit', 'uv-audit': 'pip-audit' };
+  return [...new Set(ran.flatMap((r) => (alias[r] ? [r, alias[r]!] : [r])))];
+}
+
+/** The detectors that reported an item's advisories: each advisory's `source`, which is comma-joined after a merge. */
+export const sourcesOfAdvisories = (advisories: Advisory[]): string[] => [...new Set(advisories.flatMap((a) => a.source.split(',').map((x) => x.trim()).filter(Boolean)))];
 
 /**
  * Each claim is approved when a `kind: approval` entry names it at the hash it has now. A history entry of any
@@ -59,15 +69,75 @@ export async function currentClaimHashes(config: SpecGuardConfig): Promise<(ref:
   };
 }
 
-/** `intentApproved` for the claims `tests` carry, read from the committed approval entries of `config`'s repository. */
-export async function intentApprovedFromRepo(config: SpecGuardConfig, tests: Array<{ claims: string[] }>): Promise<IntentApproved> {
-  return intentApprovedFrom(claimsOfTests(tests), await currentClaimHashes(config), listHistory(config));
+/** `intentApproved` for the claims `tests` carry, from `history` (the base branch's committed entries). Nothing when it cannot be worked out. */
+export async function intentApprovedFromRepo(config: SpecGuardConfig, tests: Array<{ claims: string[] }>, history: HistoryEntry[] | undefined): Promise<IntentApproved | undefined> {
+  if (!history) return undefined;
+  try {
+    return intentApprovedFrom(claimsOfTests(tests), await currentClaimHashes(config), history);
+  } catch {
+    return undefined;
+  }
 }
 
-function textsFromDiff(git: Exec, wtDir: string, commit: string, files: string[]): Texts | undefined {
+/** What the gate takes from the base branch's commit: its trust rung and the approval entries it holds. */
+export interface BaseFacts {
+  baseCommit: string;
+  /** The commit the remediation worktree's change sits on. */
+  startedFrom?: string;
+  /** `remediate.autoMerge.trustRung` in the base commit's `.specguard/config.json`; `none` when it sets none, nothing when the file cannot be read. */
+  trustRung?: string;
+  history?: HistoryEntry[];
+}
+
+/**
+ * Read the facts the gate must not take from the invoking working tree: the base commit is `origin/<base>`, the
+ * rung and the approvals are read from that commit with `git show`, and `startedFrom` is the parent of `commit`
+ * in the remediation worktree. Nothing at all when the base ref cannot be resolved.
+ *
+ * Known limit: an approval file's author is not verified, so anyone who can push to the base branch can forge one.
+ * A `method: pr` approval is the trustworthy kind, because the pull request review is what puts it on the base branch.
+ */
+export function baseFactsFrom(git: Exec, gitTop: string, wtDir: string, relRoot: string, config: SpecGuardConfig, base: string, commit: string): BaseFacts | undefined {
+  const resolved = git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`], gitTop);
+  const baseCommit = resolved.stdout.trim();
+  if (resolved.status !== 0 || !/^[0-9a-f]{40,64}$/.test(baseCommit)) return undefined;
+  const parent = git(['rev-parse', '--verify', '--quiet', `${commit}^`], wtDir);
+  const facts: BaseFacts = { baseCommit, startedFrom: parent.status === 0 ? parent.stdout.trim() : undefined };
+
+  const posix = (p: string): string => p.split(path.sep).join('/');
+  const cfgText = git(['show', `${baseCommit}:${posix(path.join(relRoot, '.specguard', 'config.json'))}`], gitTop);
+  if (cfgText.status === 0) {
+    try {
+      const rung = (JSON.parse(cfgText.stdout) as { remediate?: { autoMerge?: { trustRung?: unknown } } } | null)?.remediate?.autoMerge?.trustRung;
+      facts.trustRung = typeof rung === 'string' ? rung : 'none';
+    } catch {
+      /* unreadable: no rung supplied, so the gate refuses */
+    }
+  }
+
+  const rel = posix(path.relative(gitTop, historyDir({ ...config, rootDir: path.join(gitTop, relRoot) })));
+  const listed = git(['ls-tree', '-r', '--name-only', baseCommit, '--', rel], gitTop);
+  if (listed.status === 0) {
+    const entries: HistoryEntry[] = [];
+    let readable = true;
+    for (const file of listed.stdout.split('\n').filter((f) => f.endsWith('.md'))) {
+      const text = git(['show', `${baseCommit}:${file}`], gitTop);
+      if (text.status !== 0) {
+        readable = false;
+        break;
+      }
+      const entry = parseHistoryEntry(text.stdout, file);
+      if (entry) entries.push(entry);
+    }
+    if (readable) facts.history = entries;
+  }
+  return facts;
+}
+
+function textsFromDiff(git: Exec, wtDir: string, baseCommit: string, commit: string, files: string[]): Texts | undefined {
   const out: Texts = [];
   for (const file of files) {
-    const before = git(['show', `${commit}^:${file}`], wtDir);
+    const before = git(['show', `${baseCommit}:${file}`], wtDir);
     const after = git(['show', `${commit}:${file}`], wtDir);
     if (before.status !== 0 || after.status !== 0) return undefined;
     out.push({ file, before: before.stdout, after: after.stdout });
@@ -76,15 +146,15 @@ function textsFromDiff(git: Exec, wtDir: string, commit: string, files: string[]
 }
 
 /**
- * Before and after text of every changed lockfile, the base text from the commit's parent and the after text from
+ * Before and after text of every changed lockfile, the base text from the base branch commit and the after text from
  * the commit. Nothing when a file cannot be read, and for a JVM manifest, which has no lockfile here.
  */
-export function lockfilesFromDiff(git: Exec, wtDir: string, commit: string, changedFiles: string[]): Texts | undefined {
+export function lockfilesFromDiff(git: Exec, wtDir: string, baseCommit: string, commit: string, changedFiles: string[]): Texts | undefined {
   if (changedFiles.some(isJvmManifestFile)) return undefined;
-  return textsFromDiff(git, wtDir, commit, changedFiles.filter(isLockfile));
+  return textsFromDiff(git, wtDir, baseCommit, commit, changedFiles.filter(isLockfile));
 }
 
 /** Before and after text of every changed manifest the gate classifies: not a lockfile, not Maven or Gradle. */
-export function manifestsFromDiff(git: Exec, wtDir: string, commit: string, changedFiles: string[]): Texts | undefined {
-  return textsFromDiff(git, wtDir, commit, changedFiles.filter((f) => isManifestFile(f) && !isLockfile(f) && !isJvmManifestFile(f)));
+export function manifestsFromDiff(git: Exec, wtDir: string, baseCommit: string, commit: string, changedFiles: string[]): Texts | undefined {
+  return textsFromDiff(git, wtDir, baseCommit, commit, changedFiles.filter((f) => isManifestFile(f) && !isLockfile(f) && !isJvmManifestFile(f)));
 }

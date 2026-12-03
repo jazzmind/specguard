@@ -11,9 +11,11 @@ const ok: AutoMergeInput = {
   flag: true,
   changeType: 'dependency',
   changedFiles: ['package.json', 'package-lock.json'],
-  candidate: { package: 'lodash', fromVersion: '4.17.20', toVersion: '4.17.21', bump: 'patch', mode: 'direct', advisoryIds: ['GHSA-1'] },
-  findingGone: { scannedHead: 'abc123', remaining: [] },
+  candidate: { package: 'lodash', fromVersion: '4.17.20', toVersion: '4.17.21', bump: 'patch', mode: 'direct', advisoryIds: ['GHSA-1'], advisorySources: ['npm-audit'] },
+  findingGone: { scannedHead: 'abc123', remaining: [], scannedSources: ['npm-audit', 'osv-scanner'] },
   shippedHead: 'abc123',
+  baseCommit: 'b'.repeat(40),
+  startedFrom: 'b'.repeat(40),
   intentApproved: { claims: ['capabilities/a#one'], unapproved: [] },
   lockfiles: [{ file: 'package-lock.json', before: lock({ lodash: '4.17.20' }), after: lock({ lodash: '4.17.21' }) }],
   manifests: [{ file: 'package.json', before: pj({ lodash: '^4.17.20' }), after: pj({ lodash: '^4.17.21' }) }],
@@ -31,7 +33,7 @@ describe('auto-merge policy [auto-merge-policy]', () => {
   // [claims: capabilities/security-and-remediation#auto-merge-policy]
   it('allows a patch bump of manifests and lockfiles that kept every proof', () => {
     expect(decide({})).toEqual({ eligible: true, failed: [] });
-    expect(decide({ candidate: { package: 'lodash', advisoryIds: ['GHSA-1'], fromVersion: '14.1.0', toVersion: '14.2.0', bump: 'minor' } }).eligible).toBe(true);
+    expect(decide({ candidate: { package: 'lodash', advisoryIds: ['GHSA-1'], advisorySources: ['npm-audit'], fromVersion: '14.1.0', toVersion: '14.2.0', bump: 'minor' } }).eligible).toBe(true);
   });
 
   // [claims: capabilities/security-and-remediation#auto-merge-policy]
@@ -53,14 +55,14 @@ describe('auto-merge policy [auto-merge-policy]', () => {
 
   // [claims: capabilities/security-and-remediation#auto-merge-policy]
   it('allows patch bumps, minor bumps from 1.0 on, and never major or unknown bumps', () => {
-    const bump = (b: AutoMergeInput['candidate']['bump'], to: string) => decide({ candidate: { package: 'lodash', advisoryIds: ['GHSA-1'], fromVersion: '1.0.0', toVersion: to, bump: b } });
+    const bump = (b: AutoMergeInput['candidate']['bump'], to: string) => decide({ candidate: { package: 'lodash', advisoryIds: ['GHSA-1'], advisorySources: ['npm-audit'], fromVersion: '1.0.0', toVersion: to, bump: b } });
     expect(bump('patch', '0.3.4').eligible).toBe(true); // a 0.x patch is still a patch
     expect(bump('minor', '1.3.0').eligible).toBe(true);
     expect(bump('minor', '0.4.0').failed.join()).toMatch(/below version 1.0/);
     expect(bump('minor', 'weird').eligible).toBe(false);
     expect(bump('major', '2.0.0').failed.join()).toMatch(/major version bump/);
     expect(bump('unknown', '2.0.0').failed.join()).toMatch(/unknown version bump/);
-    expect(decide({ allowMinor: false, candidate: { package: 'lodash', advisoryIds: ['GHSA-1'], fromVersion: '1.0.0', toVersion: '1.1.0', bump: 'minor' } }).failed.join()).toMatch(/minor bumps are turned off/);
+    expect(decide({ allowMinor: false, candidate: { package: 'lodash', advisoryIds: ['GHSA-1'], advisorySources: ['npm-audit'], fromVersion: '1.0.0', toVersion: '1.1.0', bump: 'minor' } }).failed.join()).toMatch(/minor bumps are turned off/);
     expect(decide({ denyPackages: ['lodash'] }).failed.join()).toMatch(/lodash is on remediate.autoMerge.denyPackages/);
     expect(majorOf('v2.1.0-beta.1')).toBe(2);
     expect(majorOf('nope')).toBeUndefined();
@@ -108,11 +110,11 @@ describe('auto-merge policy [auto-merge-policy]', () => {
 
   // [claims: capabilities/auto-merge-gate#finding-gone-at-head]
   it('needs the advisory gone at exactly the shipped commit', () => {
-    expect(decide({ findingGone: { scannedHead: '', remaining: [] } }).eligible).toBe(false);
-    expect(decide({ findingGone: { scannedHead: 'other', remaining: [] } }).failed.join()).toMatch(/shipped commit/);
+    expect(decide({ findingGone: { scannedHead: '', remaining: [], scannedSources: ['npm-audit'] } }).eligible).toBe(false);
+    expect(decide({ findingGone: { scannedHead: 'other', remaining: [], scannedSources: ['npm-audit'] } }).failed.join()).toMatch(/shipped commit/);
     expect(decide({ shippedHead: undefined }).eligible).toBe(false);
-    expect(decide({ findingGone: { scannedHead: 'abc123', remaining: ['GHSA-1'] } }).failed.join()).toMatch(/GHSA-1/);
-    expect(decide({ findingGone: { scannedHead: 'abc123', remaining: ['GHSA-OTHER'] } }).eligible).toBe(true);
+    expect(decide({ findingGone: { scannedHead: 'abc123', remaining: ['GHSA-1'], scannedSources: ['npm-audit'] } }).failed.join()).toMatch(/GHSA-1/);
+    expect(decide({ findingGone: { scannedHead: 'abc123', remaining: ['GHSA-OTHER'], scannedSources: ['npm-audit'] } }).eligible).toBe(true);
     expect(decide({ candidate: { ...ok.candidate, advisoryIds: [] } }).eligible).toBe(false);
   });
 
@@ -185,5 +187,49 @@ describe('auto-merge policy [auto-merge-policy]', () => {
   it('reports every failed input at once', () => {
     const d = decide({ findingGone: { scannedHead: 'x', remaining: ['GHSA-1'] }, intentApproved: { claims: [], unapproved: [] }, lockfiles: [], trustRung: 'none' });
     expect(d.failed.length).toBeGreaterThanOrEqual(4);
+  });
+  // [claims: capabilities/auto-merge-gate#no-new-transitive]
+  it('refuses a manifest change that comes with no readable lockfile of its ecosystem in its directory', () => {
+    const only = (changedFiles: string[], over: Partial<AutoMergeInput> = {}) => decide({ changedFiles, lockfiles: [], ...over });
+    expect(only(['package.json']).failed.join()).toMatch(/package.json changed without a readable lockfile/);
+    // a lockfile of another directory or another ecosystem does not count
+    const lf = { file: 'sub/package-lock.json', before: lock({ lodash: '4.17.20' }), after: lock({ lodash: '4.17.21' }) };
+    expect(decide({ changedFiles: ['package.json', 'sub/package-lock.json'], lockfiles: [lf] }).failed.join()).toMatch(/package.json changed without/);
+    const cargo = { file: 'Cargo.toml', before: '[dependencies]\nserde = "1.0.1"\n', after: '[dependencies]\nserde = "1.0.2"\n' };
+    expect(decide({ changedFiles: ['Cargo.toml'], lockfiles: [], manifests: [cargo] }).failed.join()).toMatch(/Cargo.toml changed without a readable lockfile/);
+    const py = { file: 'pyproject.toml', before: '[project]\ndependencies = ["a==1"]\n', after: '[project]\ndependencies = ["a==2"]\n' };
+    expect(decide({ changedFiles: ['pyproject.toml'], lockfiles: [], manifests: [py] }).failed.join()).toMatch(/pyproject.toml changed without a readable lockfile/);
+    // an unreadable lockfile does not pin it either
+    expect(decide({ changedFiles: ['package.json', 'package-lock.json'], lockfiles: [{ file: 'package-lock.json', before: '{bad', after: '{bad' }] }).failed.join()).toMatch(/package.json changed without/);
+    expect(decide({}).eligible).toBe(true);
+    const nested = { file: 'web/package-lock.json', before: lock({ lodash: '4.17.20' }), after: lock({ lodash: '4.17.21' }) };
+    const nestedManifest = { file: 'web/package.json', before: pj({ lodash: '^4.17.20' }), after: pj({ lodash: '^4.17.21' }) };
+    expect(decide({ changedFiles: ['web/package.json', 'web/package-lock.json'], lockfiles: [nested], manifests: [nestedManifest] }).eligible).toBe(true);
+  });
+
+  // [claims: capabilities/auto-merge-gate#no-new-transitive]
+  it('counts an existing name whose source changed as new', () => {
+    const withSource = (resolved: string) => JSON.stringify({ lockfileVersion: 3, packages: { '': {}, 'node_modules/ms': { version: '2.1.3', resolved } } });
+    const bump = decide({ lockfiles: [{ file: 'package-lock.json', before: withSource('https://registry.npmjs.org/ms/-/ms-2.1.2.tgz'), after: withSource('https://registry.npmjs.org/ms/-/ms-2.1.3.tgz') }] });
+    expect(bump.eligible).toBe(true);
+    const swapped = decide({ lockfiles: [{ file: 'package-lock.json', before: withSource('https://registry.npmjs.org/ms/-/ms-2.1.2.tgz'), after: withSource('https://evil.example/ms/-/ms-2.1.3.tgz') }] });
+    expect(swapped.failed.join()).toMatch(/changes where 1 existing package\(s\) come from: ms/);
+  });
+
+  // [claims: capabilities/auto-merge-gate#no-new-transitive]
+  it('refuses a missing base commit and a start that is not the base commit', () => {
+    expect(decide({ baseCommit: undefined }).failed.join()).toMatch(/base branch commit was not read/);
+    expect(decide({ startedFrom: 'c'.repeat(40) }).failed.join()).toMatch(/unpushed local commits/);
+    expect(decide({ startedFrom: undefined }).eligible).toBe(false);
+  });
+
+  // [claims: capabilities/auto-merge-gate#finding-gone-at-head]
+  it('compares advisory ids without case and needs the original detector in the re-scan', () => {
+    expect(decide({ findingGone: { scannedHead: 'abc123', remaining: ['ghsa-1'], scannedSources: ['npm-audit'] } }).failed.join()).toMatch(/GHSA-1 is still reported/);
+    expect(decide({ candidate: { ...ok.candidate, advisoryIds: ['ghsa-1'] }, findingGone: { scannedHead: 'abc123', remaining: ['GHSA-1'], scannedSources: ['npm-audit'] } }).eligible).toBe(false);
+    expect(decide({ findingGone: { scannedHead: 'abc123', remaining: [], scannedSources: ['osv-scanner'] } }).failed.join()).toMatch(/did not run npm-audit/);
+    expect(decide({ findingGone: { scannedHead: 'abc123', remaining: [] } }).eligible).toBe(false);
+    expect(decide({ candidate: { ...ok.candidate, advisorySources: [] } }).eligible).toBe(false);
+    expect(decide({ candidate: { ...ok.candidate, advisorySources: ['npm-audit', 'osv-scanner'] }, findingGone: { scannedHead: 'abc123', remaining: [], scannedSources: ['npm-audit'] } }).failed.join()).toMatch(/did not run osv-scanner/);
   });
 });
