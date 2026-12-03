@@ -7,7 +7,7 @@
  *
  * Spec: specs/capabilities/integration-surfaces.md
  */
-import type { ZodTypeAny } from 'zod';
+import type { ZodType } from 'zod';
 
 import type { EndpointExtractor } from '../core/endpoints/types.js';
 import type { NpmPluginRef, ParsedSpec, PipelineResult, PluginEntry, SpecGuardConfig } from '../core/types.js';
@@ -183,7 +183,7 @@ export interface PluginCommand {
    * Typed MCP inputs, passed to `run` as `opts`. Without them the MCP tool takes
    * free-form `args` and `options`. A `cwd` input is always added.
    */
-  mcpParams?: Record<string, ZodTypeAny>;
+  mcpParams?: Record<string, ZodType>;
   run(ctx: PluginCommandContext): Promise<PipelineResult>;
 }
 

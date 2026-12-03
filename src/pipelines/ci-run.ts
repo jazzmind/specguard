@@ -536,10 +536,12 @@ export async function runCi(config: SpecGuardConfig, ctx: CiContext, opts: CiRun
   if (local) {
     const picked = resolveChangeBase(root, config, undefined, opts.base);
     if (picked.ok) localBase = picked.sha;
-    else if (opts.base) {
+    else {
+      // A local run never judges without a base: skipping the comparison would leave an unjudged commit with a proof note.
       result.failed = 1;
       result.exitCode = ExitCode.InternalError;
       log(picked.error);
+      if (!opts.base) log('no base to compare the change with: pass --base <ref> (a branch, tag or commit that is an ancestor of HEAD); nothing was run or written');
       return result;
     }
   }

@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { autoMergeDecision, type AutoMergeInput } from '../../src/core/auto-merge-policy.js';
 import { classifyJvmManifest, worstJvmBump } from '../../src/core/jvm-manifest-bump.js';
+import { expectLinearGrowth, MAX_CEILING_MS } from '../helpers/timing.js';
 
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'jvm-manifest-bump');
 const fx = (name: string): string => readFileSync(path.join(dir, name), 'utf8');
@@ -18,7 +19,14 @@ const base: AutoMergeInput = {
   flag: true,
   changeType: 'dependency',
   changedFiles: ['pom.xml'],
-  candidate: { package: LOG4J, fromVersion: '2.17.1', toVersion: '2.17.2', bump: 'patch' },
+  candidate: { package: LOG4J, fromVersion: '2.17.1', toVersion: '2.17.2', bump: 'patch', advisoryIds: ['GHSA-1'], advisorySources: ['osv-scanner'] },
+  findingGone: { scannedHead: 'abc123', remaining: [], scannedSources: ['osv-scanner'] },
+  shippedHead: 'abc123',
+  baseCommit: 'b'.repeat(40),
+  startedFrom: 'b'.repeat(40),
+  intentApproved: { claims: ['capabilities/a#one'], unapproved: [] },
+  lockfiles: [],
+  trustRung: 'minor',
   verdict: 'PRESERVED',
   verdictReasons: [],
   selectedTests: 3,
@@ -81,18 +89,22 @@ describe('review round: edit accounting, package match and bounded expansion', (
   });
 
   // [claims: capabilities/jvm-manifest-bumps#pom-property-bump]
-  it('refuses a pom.xml whose chained properties expand past the cap, quickly', () => {
-    const chain = (leaf: string): string => {
+  it('refuses a pom.xml whose chained properties expand past the cap, in linear time', () => {
+    const chain = (leaf: string, count = 4000): string => {
       let props = `<p3>${leaf}</p3>`;
       for (let i = 2; i >= 0; i -= 1) props += `<p${i}>${ref(`p${i + 1}`).repeat(100)}</p${i}>`;
-      const deps = Array.from({ length: 4000 }, (_, i) => `<dependency><groupId>g</groupId><artifactId>a${i}</artifactId><version>${ref('p0')}</version></dependency>`).join('');
+      const deps = Array.from({ length: count }, (_, i) => `<dependency><groupId>g</groupId><artifactId>a${i}</artifactId><version>${ref('p0')}</version></dependency>`).join('');
       return `<project><properties>${props}</properties><dependencies>${deps}</dependencies></project>`;
     };
     const after = chain('1'.repeat(500));
     expect(after.length).toBeLessThanOrEqual(1_000_000);
-    const start = Date.now();
-    const r = classifyJvmManifest('pom.xml', chain('2'.repeat(500)), after);
-    expect(Date.now() - start).toBeLessThan(1000);
+    const before = chain('2'.repeat(500));
+    const smallBefore = chain('2'.repeat(500), 400);
+    const smallAfter = chain('1'.repeat(500), 400);
+    const { result: r } = expectLinearGrowth('chained property expansion', {
+      full: () => classifyJvmManifest('pom.xml', before, after),
+      small: () => classifyJvmManifest('pom.xml', smallBefore, smallAfter),
+    });
     expect(r.changes).toEqual([]);
     expect(r.refusals.map((x) => x.reason).join(' | ')).toMatch(/expan/i);
     const pom = (v: string): string =>
@@ -104,9 +116,45 @@ describe('review round: edit accounting, package match and bounded expansion', (
   it('blanks many platform() calls in one linear pass', () => {
     const body = "platform('x')\n".repeat(70_000);
     expect(body.length).toBeLessThanOrEqual(1_000_000);
-    const start = Date.now();
-    const r = classifyJvmManifest('build.gradle', 'x', body);
-    expect(Date.now() - start).toBeLessThan(1000);
+    const smallBody = "platform('x')\n".repeat(7_000);
+    const { result: r } = expectLinearGrowth('platform() calls', {
+      full: () => classifyJvmManifest('build.gradle', 'x', body),
+      small: () => classifyJvmManifest('build.gradle', 'x', smallBody),
+    });
     expect(r.refusals.length).toBeGreaterThan(0);
+  });
+
+  // [claims: capabilities/jvm-manifest-bumps#linear-time-on-bounded-input]
+  it('timing helper fails a quadratic function and passes a linear one', () => {
+    const quadratic = (n: number) => () => {
+      let acc = 0;
+      for (let i = 0; i < n; i += 1) for (let j = 0; j < n; j += 1) acc += Math.sqrt(i ^ j);
+      return acc;
+    };
+    const linear = (n: number) => () => {
+      let acc = 0;
+      for (let i = 0; i < n * 200; i += 1) acc += Math.sqrt(i);
+      return acc;
+    };
+    expect(() => expectLinearGrowth('quadratic', { full: quadratic(20_000), small: quadratic(2_000) })).toThrow();
+    expect(() => expectLinearGrowth('linear', { full: linear(20_000), small: linear(2_000) })).not.toThrow();
+  });
+
+  // [claims: capabilities/jvm-manifest-bumps#linear-time-on-bounded-input]
+  it('timing helper floors the small time and caps any fallback ceiling at 10 000 ms', () => {
+    const noop = () => 1;
+    expect(expectLinearGrowth('tiny', { full: noop, small: noop }).result).toBe(1);
+    expect(MAX_CEILING_MS).toBe(10_000);
+    expect(() => expectLinearGrowth('no reason', { full: noop, small: noop, ceilingMs: 100, ceilingReason: '' })).toThrow(/reason/);
+    expect(() => expectLinearGrowth('too high', { full: noop, small: noop, ceilingMs: 10_001, ceilingReason: 'x' })).toThrow(/10000/);
+    expect(expectLinearGrowth('ceiling', { full: noop, small: noop, ceilingMs: 100, ceilingReason: 'ratio unstable' }).result).toBe(1);
+  });
+
+  // [claims: capabilities/jvm-manifest-bumps#linear-time-on-bounded-input]
+  it('no timed test in this capability asserts a fixed 1 000 ms budget', () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    for (const f of ['jvm-manifest-bump.test.ts', 'jvm-manifest-bump-review.test.ts', 'jvm-manifest-bump-hardening.test.ts']) {
+      expect(readFileSync(path.join(here, f), 'utf8'), f).not.toMatch(/Date\.now\(\)|toBeLessThan\(1000\)/);
+    }
   });
 });

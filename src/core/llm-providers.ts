@@ -58,7 +58,9 @@ export function buildLanguageModel(args: {
   const { provider, model, apiKey, baseURL } = args;
   switch (provider) {
     case 'anthropic': {
-      const anthropic = createAnthropic({ apiKey });
+      // The AI SDK base includes `/v1` (a custom base is used as given, only the default host gets it added).
+      // Unset keeps the SDK default, which still reads ANTHROPIC_BASE_URL.
+      const anthropic = createAnthropic({ apiKey, ...(baseURL ? { baseURL } : {}) });
       return anthropic(model);
     }
     case 'openai': {

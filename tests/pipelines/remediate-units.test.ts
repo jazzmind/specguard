@@ -16,9 +16,13 @@ import { detect } from '../../src/pipelines/remediate/detect.js';
 import { realGit } from '../../src/pipelines/remediate/git.js';
 import { chooseCandidate, existingWork, scoreRisk } from '../../src/pipelines/remediate/plan.js';
 import { importPattern, selectTests, specsForFiles } from '../../src/pipelines/remediate/select-tests.js';
-import { ship } from '../../src/pipelines/remediate/ship.js';
+import { originRepo, repoFromUrl, ship } from '../../src/pipelines/remediate/ship.js';
 import type { RemediateDeps, SastIssue } from '../../src/pipelines/remediate/types.js';
 import type { TestCaseResult } from '../../src/core/test-results.js';
+import { autoMergeDecision, type AutoMergeInput } from '../../src/core/auto-merge-policy.js';
+import { formatApproved } from '../../src/core/approvals.js';
+import type { HistoryEntry } from '../../src/core/history.js';
+import { baseFactsFrom, findingGoneFrom, intentApprovedFrom, lockfilesFromDiff, manifestsFromDiff, scannedSources, sourcesOfAdvisories } from '../../src/pipelines/remediate/gate-inputs.js';
 
 const adv = (over: Partial<Advisory> = {}): Advisory => ({
   id: 'GHSA-1', aliases: [], ecosystem: 'npm', package: 'lodash', installedVersion: '4.17.20', vulnerableRange: '<4.17.21',
@@ -286,3 +290,222 @@ describe('baseline, selection, ship', () => {
     expect(spawnSync('git', ['branch', '--list'], { cwd: remote, encoding: 'utf8' }).stdout).toContain('specguard/remediate/t');
   });
 });
+
+describe('auto-merge gate inputs from a remediation run [auto-merge-gate]', () => {
+  const hash = (c: string) => c.repeat(64).slice(0, 64);
+  const entry = (over: Partial<HistoryEntry>): HistoryEntry => ({ id: 'e1', date: '2026-12-01', kind: 'approval', method: 'command', author: 'wes', affects: [], file: '/x', body: '', ...over });
+
+  // [claims: capabilities/auto-merge-gate#remediate-supplies-finding-gone]
+  it('supplies finding-gone from a complete re-detection and nothing when it did not run', () => {
+    const remaining = [adv({ id: 'GHSA-9' })];
+    expect(findingGoneFrom({ advisories: remaining, complete: true, sources: ['npm-audit'] }, 'c0ffee')).toEqual({ scannedHead: 'c0ffee', remaining: ['GHSA-9'], scannedSources: ['npm-audit'] });
+    expect(findingGoneFrom({ advisories: [], complete: true }, 'c0ffee')).toEqual({ scannedHead: 'c0ffee', remaining: [], scannedSources: [] });
+    expect(scannedSources(['go-audit', 'poetry-audit', 'osv-scanner']).sort()).toEqual(['go-audit', 'govulncheck', 'osv-scanner', 'pip-audit', 'poetry-audit']);
+    expect(sourcesOfAdvisories([adv({ source: 'osv-scanner,npm-audit' }), adv({ source: 'npm-audit' })]).sort()).toEqual(['npm-audit', 'osv-scanner']);
+    expect(findingGoneFrom({ advisories: [], complete: false }, 'c0ffee')).toBeUndefined();
+    expect(findingGoneFrom(undefined, 'c0ffee')).toBeUndefined();
+  });
+
+  // [claims: capabilities/auto-merge-gate#remediate-supplies-intent]
+  it('counts a claim approved only at its current hash by a kind: approval entry', () => {
+    const a = 'capabilities/a#one';
+    const b = 'capabilities/a#two';
+    const hashes: Record<string, string> = { [a]: hash('a'), [b]: hash('b') };
+    const currentHash = (ref: string) => hashes[ref];
+    const approval = entry({ approves: [formatApproved(a, hash('a')), formatApproved(b, hash('c'))] });
+    expect(intentApprovedFrom([a, b], currentHash, [approval])).toEqual({ claims: [a, b], unapproved: [b] }); // b was reworded since
+    // an agent's own history entry never approves anything
+    const agent = entry({ kind: 'prompt', method: undefined, approves: [formatApproved(b, hash('b'))] });
+    expect(intentApprovedFrom([a, b], currentHash, [approval, agent]).unapproved).toEqual([b]);
+    expect(intentApprovedFrom([a], currentHash, [approval])).toEqual({ claims: [a], unapproved: [] });
+    expect(intentApprovedFrom([], currentHash, [approval])).toEqual({ claims: [], unapproved: [] });
+    expect(intentApprovedFrom(['capabilities/gone#x'], currentHash, [approval]).unapproved).toEqual(['capabilities/gone#x']);
+  });
+
+  // [claims: capabilities/auto-merge-gate#remediate-supplies-lockfiles]
+  it('reads lockfile and manifest text before and after the shipped commit', () => {
+    const { dir, git } = repo();
+    writeFileSync(path.join(dir, 'package-lock.json'), '{"before":1}\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'lock');
+    writeFileSync(path.join(dir, 'package-lock.json'), '{"after":2}\n');
+    writeFileSync(path.join(dir, 'package.json'), '{"x":1}\n');
+    git('commit', '-q', '-am', 'bump');
+    const commit = git('rev-parse', 'HEAD');
+    const base = git('rev-parse', 'HEAD^');
+    const files = ['package.json', 'package-lock.json'];
+    expect(lockfilesFromDiff(realGit, dir, base, commit, files)).toEqual([{ file: 'package-lock.json', before: '{"before":1}\n', after: '{"after":2}\n' }]);
+    expect(manifestsFromDiff(realGit, dir, base, commit, files)).toEqual([{ file: 'package.json', before: '{}\n', after: '{"x":1}\n' }]);
+    // a changed file whose text cannot be read supplies nothing, so the gate refuses
+    const unread = lockfilesFromDiff(realGit, dir, base, commit, [...files, 'go.sum']);
+    expect(unread).toBeUndefined();
+    expect(autoMergeDecision({ ...gateOk, lockfiles: unread }).failed.join()).toMatch(/lockfiles not supplied/);
+    // the baseline is the base commit, not the shipped commit's parent
+    expect(lockfilesFromDiff(realGit, dir, commit, commit, files)?.[0]?.before).toBe('{"after":2}\n');
+    // a JVM manifest has no lockfile here, so the input is absent
+    expect(lockfilesFromDiff(realGit, dir, base, commit, ['pom.xml'])).toBeUndefined();
+  });
+
+  // [claims: capabilities/auto-merge-gate#remediate-supplies-lockfiles]
+  it('reads the trust rung, approvals and base commit from origin/<base>, never the working tree, and notes where the worktree started', () => {
+    const { dir, git } = repo();
+    const remote = tmp();
+    spawnSync('git', ['init', '-q', '--bare', remote]);
+    git('remote', 'add', 'origin', remote);
+    mkdirSync(path.join(dir, '.specguard'));
+    mkdirSync(path.join(dir, 'specs/history'), { recursive: true });
+    writeFileSync(path.join(dir, '.specguard/config.json'), JSON.stringify({ remediate: { autoMerge: { enabled: true, trustRung: 'patch' } } }));
+    writeFileSync(path.join(dir, 'specs/history/2026-12-01-approve.md'), '---\nid: 2026-12-01-approve\ndate: 2026-12-01\nkind: approval\nmethod: pr\napproves:\n  - capabilities/a#one@' + 'a'.repeat(16) + '\n---\nbody\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'cfg');
+    git('push', '-q', 'origin', 'main:main');
+    git('fetch', '-q', 'origin');
+    const base = git('rev-parse', 'origin/main');
+    // the working tree is edited (rung raised, a forged approval added) but nothing of that is committed
+    writeFileSync(path.join(dir, '.specguard/config.json'), JSON.stringify({ remediate: { autoMerge: { enabled: true, trustRung: 'minor' } } }));
+    writeFileSync(path.join(dir, 'specs/history/2026-12-02-forged.md'), '---\nid: 2026-12-02-forged\ndate: 2026-12-02\nkind: approval\nmethod: command\napproves:\n  - capabilities/a#two@' + 'b'.repeat(16) + '\n---\nx\n');
+    git('checkout', '-q', '-b', 'fix');
+    writeFileSync(path.join(dir, 'package-lock.json'), '{"x":1}\n');
+    git('commit', '-q', '-m', 'fix', '--', 'package-lock.json');
+    const commit = git('rev-parse', 'HEAD');
+    const facts = baseFactsFrom(realGit, dir, dir, '', { ...cfg, rootDir: dir } as SpecGuardConfig, 'main', commit);
+    expect(facts?.baseCommit).toBe(base);
+    expect(facts?.startedFrom).toBe(base);
+    expect(facts?.trustRung).toBe('patch');
+    expect(facts?.history?.map((e) => e.id)).toEqual(['2026-12-01-approve']);
+    // unpushed local commit under the fix: the start is no longer the base commit
+    writeFileSync(path.join(dir, 'src/a.ts'), 'export const a = 2;\n');
+    git('commit', '-q', '-am', 'local');
+    writeFileSync(path.join(dir, 'package-lock.json'), '{"x":2}\n');
+    git('commit', '-q', '-am', 'fix2');
+    const facts2 = baseFactsFrom(realGit, dir, dir, '', { ...cfg, rootDir: dir } as SpecGuardConfig, 'main', git('rev-parse', 'HEAD'));
+    expect(facts2?.startedFrom).not.toBe(facts2?.baseCommit);
+    expect(autoMergeDecision({ ...gateOk, baseCommit: facts2?.baseCommit, startedFrom: facts2?.startedFrom }).failed.join()).toMatch(/unpushed local commits/);
+    // no origin/<base> at all: nothing is supplied
+    expect(baseFactsFrom(realGit, dir, dir, '', { ...cfg, rootDir: dir } as SpecGuardConfig, 'nope', commit)).toBeUndefined();
+  });
+});
+
+describe('base facts refuse what the base commit does not vouch for [auto-merge-gate]', () => {
+  const cfgOf = (dir: string) => ({ ...cfg, rootDir: dir }) as SpecGuardConfig;
+  const mk = (committedConfig: string | undefined) => {
+    const { dir, git } = repo();
+    const remote = tmp();
+    spawnSync('git', ['init', '-q', '--bare', remote]);
+    git('remote', 'add', 'origin', remote);
+    mkdirSync(path.join(dir, '.specguard'));
+    if (committedConfig !== undefined) writeFileSync(path.join(dir, '.specguard/config.json'), committedConfig);
+    else writeFileSync(path.join(dir, '.specguard/keep'), 'x');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'cfg');
+    git('push', '-q', 'origin', 'main:main');
+    git('fetch', '-q', 'origin');
+    git('checkout', '-q', '-b', 'fix');
+    writeFileSync(path.join(dir, 'package-lock.json'), '{"x":1}\n');
+    git('commit', '-q', '-am', 'fix');
+    return { dir, git, remote, commit: git('rev-parse', 'HEAD') };
+  };
+  // What index.ts feeds the policy.
+  const decide = (f: ReturnType<typeof baseFactsFrom>) =>
+    autoMergeDecision({ ...gateOk, configEnabled: f?.autoMerge.enabled === true, denyPackages: f?.autoMerge.denyPackages, allowMinor: f?.autoMerge.allowMinor, baseCommit: f?.baseCommit, startedFrom: f?.startedFrom, trustRung: f?.trustRung, intentApproved: f?.history ? gateOk.intentApproved : undefined });
+
+  // [claims: capabilities/auto-merge-gate#remediate-supplies-lockfiles]
+  it('takes enabled, the deny list and allowMinor from the base commit, so a local edit cannot change them', () => {
+    const { dir, commit } = mk(JSON.stringify({ remediate: { autoMerge: { enabled: false, trustRung: 'patch', denyPackages: ['lodash'], allowMinor: false } } }));
+    writeFileSync(path.join(dir, '.specguard/config.json'), JSON.stringify({ remediate: { autoMerge: { enabled: true, trustRung: 'patch', denyPackages: [] } } })); // local edit
+    const f = baseFactsFrom(realGit, dir, dir, '', cfgOf(dir), 'main', commit);
+    expect(f?.autoMerge).toEqual({ enabled: false, denyPackages: ['lodash'], allowMinor: false });
+    expect(decide(f).failed.join()).toMatch(/not enabled/);
+    expect(decide(f).failed.join()).toMatch(/lodash is on remediate.autoMerge.denyPackages/);
+  });
+
+  // [claims: capabilities/auto-merge-gate#remediate-supplies-lockfiles]
+  it('reads a missing block, a missing config, bad JSON and a mistyped field as disabled', () => {
+    for (const text of [JSON.stringify({ remediate: {} }), undefined, '{bad', JSON.stringify({ remediate: { autoMerge: { enabled: true, trustRung: 'patch', denyPackages: 'lodash' } } }), JSON.stringify({ remediate: { autoMerge: { enabled: true, trustRung: 'patch', allowMinor: 'yes' } } })]) {
+      const { dir, commit } = mk(text);
+      const f = baseFactsFrom(realGit, dir, dir, '', cfgOf(dir), 'main', commit);
+      expect(f?.autoMerge.enabled, String(text)).toBe(false);
+      expect(decide(f).eligible, String(text)).toBe(false);
+    }
+    const { dir, commit } = mk(JSON.stringify({ remediate: { autoMerge: { enabled: true, trustRung: 'patch' } } }));
+    expect(decide(baseFactsFrom(realGit, dir, dir, '', cfgOf(dir), 'main', commit)).failed.join()).not.toMatch(/not enabled|trust rung/);
+  });
+
+  // [claims: capabilities/auto-merge-gate#remediate-supplies-lockfiles]
+  it('refuses when the history cannot be listed from the base commit', () => {
+    const { dir, commit } = mk(JSON.stringify({ remediate: { autoMerge: { enabled: true, trustRung: 'patch' } } }));
+    const failingTree = ((args: string[], cwd: string) => (args[0] === 'ls-tree' ? { stdout: '', stderr: 'boom', status: 1 } : realGit(args, cwd))) as typeof realGit;
+    const f = baseFactsFrom(failingTree, dir, dir, '', cfgOf(dir), 'main', commit);
+    expect(f?.history).toBeUndefined();
+    expect(decide(f).failed.join()).toMatch(/intentApproved not supplied/);
+  });
+
+  // [claims: capabilities/auto-merge-gate#base-commit-start]
+  it('refuses a stale origin/<base>, an unreachable origin and an invalid base name', () => {
+    const { dir, git, remote, commit } = mk(JSON.stringify({ remediate: { autoMerge: { enabled: true, trustRung: 'patch' } } }));
+    expect(baseFactsFrom(realGit, dir, dir, '', cfgOf(dir), 'main', commit)).toBeDefined();
+    // someone pushes to main from elsewhere: the tracking ref here is stale
+    const other = tmp();
+    spawnSync('git', ['clone', '-q', remote, other]);
+    const og = (...a: string[]) => spawnSync('git', a, { cwd: other, encoding: 'utf8' });
+    og('config', 'user.email', 'a@b.c');
+    og('config', 'user.name', 'n');
+    writeFileSync(path.join(other, 'x.txt'), 'x');
+    og('add', '-A');
+    og('commit', '-q', '-m', 'moved');
+    og('push', '-q', 'origin', 'HEAD:main');
+    expect(baseFactsFrom(realGit, dir, dir, '', cfgOf(dir), 'main', commit)).toBeUndefined();
+    expect(decide(undefined).eligible).toBe(false);
+    git('remote', 'set-url', 'origin', path.join(tmp(), 'gone'));
+    expect(baseFactsFrom(realGit, dir, dir, '', cfgOf(dir), 'main', commit)).toBeUndefined();
+    for (const bad of ['', '-x', 'a..b', 'x y', '@{-1}']) expect(baseFactsFrom(realGit, dir, dir, '', cfgOf(dir), bad, commit), bad).toBeUndefined();
+  });
+  // [claims: capabilities/auto-merge-gate#base-commit-start]
+  it('reads the origin ref from the second ls-remote column exactly, never a decoy', () => {
+    const { dir, commit } = mk(JSON.stringify({ remediate: { autoMerge: { enabled: true, trustRung: 'patch' } } }));
+    const sha = spawnSync('git', ['rev-parse', 'origin/main'], { cwd: dir, encoding: 'utf8' }).stdout.trim();
+    const withLs = (out: string) => ((args: string[], cwd: string) => (args[0] === 'ls-remote' ? { stdout: out, stderr: '', status: 0 } : realGit(args, cwd))) as typeof realGit;
+    const run = (out: string) => baseFactsFrom(withLs(out), dir, dir, '', cfgOf(dir), 'main', commit);
+    expect(run(`${sha}\trefs/heads/main\n`)).toBeDefined();
+    expect(run(`${sha}\trefs/heads/x/main\n`)).toBeUndefined(); // a decoy with the right commit
+    expect(run(`${sha}\trefs/heads/refs/heads/main\n`)).toBeUndefined();
+    expect(run(`${'0'.repeat(40)}\trefs/heads/main\n${sha}\trefs/heads/main\n`)).toBeUndefined(); // two answers
+    expect(run(`${sha} refs/heads/main extra\n`)).toBeUndefined();
+    expect(run('')).toBeUndefined();
+  });
+});
+
+describe('every gh call names the repository of origin [auto-merge-gate]', () => {
+  // [claims: capabilities/auto-merge-gate#base-commit-start]
+  it('passes --repo for origin to gh pr create, and refuses an origin it cannot read', () => {
+    expect(repoFromUrl('git@github.com:me/app.git')).toBe('me/app');
+    expect(repoFromUrl('https://github.com/me/app')).toBe('me/app');
+    expect(repoFromUrl('git@github.com-alias:me/app.git')).toBe('me/app');
+    expect(repoFromUrl('app')).toBeUndefined();
+    const { dir, git } = repo();
+    git('checkout', '-q', '-b', 'specguard/remediate/fork');
+    writeFileSync(path.join(dir, 'package.json'), '{"x":2}\n');
+    // a fork checkout: origin is the fork, and gh's own default repository would be somewhere else (upstream)
+    const forkGit = (url: string) => ((args: string[], cwd: string) => (args[0] === 'remote' && args[1] === 'get-url' ? { stdout: url + '\n', stderr: '', status: 0 } : args[0] === 'push' ? { stdout: '', stderr: '', status: 0 } : realGit(args, cwd))) as typeof realGit;
+    const calls: string[][] = [];
+    const gh = (args: string[]) => { calls.push(args); return { stdout: 'https://github.com/me/app/pull/9\n', stderr: '', status: 0 }; };
+    const args = (g: typeof realGit) => ({ git: g, gh, wtDir: dir, repoRoot: dir, branch: 'specguard/remediate/fork', scope: { type: 'dependency' as const, files: ['package.json'] }, commitMessage: 'fix: x', title: 't', bodyPath: path.join(tmp(), 'b.md'), body: 'b', verdict: 'PRESERVED' as const, pr: true });
+    expect(originRepo(forkGit('git@github.com:me/app.git'), dir)).toBe('me/app');
+    const res = ship(args(forkGit('git@github.com:me/app.git')));
+    expect(res.repo).toBe('me/app');
+    expect(calls[0]).toEqual(expect.arrayContaining(['--repo', 'me/app']));
+    // an origin URL that is not owner/repo: nothing is opened
+    writeFileSync(path.join(dir, 'package.json'), '{"x":3}\n');
+    calls.length = 0;
+    expect(() => ship(args(forkGit('nonsense')))).toThrow(/owner\/repo/);
+    expect(calls).toEqual([]);
+  });
+});
+
+const gateOk = {
+  configEnabled: true, flag: true, changeType: 'dependency', changedFiles: ['package-lock.json'],
+  candidate: { package: 'lodash', fromVersion: '1.0.0', toVersion: '1.0.1', bump: 'patch', advisoryIds: ['GHSA-1'], advisorySources: ['npm-audit'] },
+  findingGone: { scannedHead: 'a', remaining: [], scannedSources: ['npm-audit'] }, shippedHead: 'a', baseCommit: 'b', startedFrom: 'b',
+  intentApproved: { claims: ['x#y'], unapproved: [] }, lockfiles: [{ file: 'package-lock.json', before: '{"lockfileVersion":3,"packages":{"":{}}}', after: '{"lockfileVersion":3,"packages":{"":{}}}' }],
+  manifests: [], trustRung: 'patch', verdict: 'PRESERVED', verdictReasons: [], selectedTests: 1, layersNotReproven: [], risk: 'low', breaking: false,
+} as AutoMergeInput;

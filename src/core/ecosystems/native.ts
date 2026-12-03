@@ -8,6 +8,7 @@ import { candidatesFor, escapeRegExp, fingerprintFiles, hasFile, readText, write
 import { detectWithOsv } from './osv.js';
 import { versionsIn } from './semver.js';
 import { runTool, ToolNotInstalledError, type CommandRunner, type EcosystemAdapter } from './types.js';
+import { untrustedRepoMode } from '../untrusted-repo.js';
 
 /** Split concatenated top-level JSON objects (govulncheck -json emits a stream, not lines). */
 export function splitJsonStream(text: string): unknown[] {
@@ -217,6 +218,7 @@ export function createNativeAdapters(run: CommandRunner): EcosystemAdapter[] {
       return ['pom.xml'];
     },
     async install(repo) {
+      if (untrustedRepoMode()) return { ok: false, output: 'maven resolves and runs plugins from the project pom: refused in untrusted-repo mode (use a container)' };
       const res = await runTool(run, 'mvn', ['-q', '-B', 'dependency:resolve'], { cwd: repo, timeoutMs: 600_000 }, 'Install Maven.');
       return { ok: res.status === 0, output: `${res.stdout}${res.stderr}` };
     },
@@ -240,6 +242,7 @@ export function createNativeAdapters(run: CommandRunner): EcosystemAdapter[] {
       return [file];
     },
     async install(repo) {
+      if (untrustedRepoMode()) return { ok: false, output: 'gradle runs the project build scripts: refused in untrusted-repo mode (use a container)' };
       const bin = hasFile(repo, 'gradlew') ? './gradlew' : 'gradle';
       const res = await runTool(run, bin, ['--no-daemon', 'dependencies', '--write-locks'], { cwd: repo, timeoutMs: 600_000 }, 'Install Gradle (or commit the wrapper).');
       return { ok: res.status === 0, output: `${res.stdout}${res.stderr}` };

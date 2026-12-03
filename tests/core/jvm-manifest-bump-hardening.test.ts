@@ -1,29 +1,32 @@
 import { describe, expect, it } from 'vitest';
 
 import { classifyJvmManifest, worstJvmBump } from '../../src/core/jvm-manifest-bump.js';
+import { expectLinearGrowth } from '../helpers/timing.js';
 
 const GRADLE_FILES = ['build.gradle', 'build.gradle.kts'];
 const reasons = (r: { refusals: { reason: string }[] }): string => r.refusals.map((x) => x.reason).join(' | ');
 const ref = (n: string): string => '${' + n + '}';
 
-function timed(file: string, before: string, after: string) {
-  expect(after.length).toBeLessThanOrEqual(1_000_000);
-  const start = Date.now();
-  const r = classifyJvmManifest(file, before, after);
-  expect(Date.now() - start, `${file} ${after.slice(0, 12)}`).toBeLessThan(1000);
-  return r;
+// Judges growth by ratio against a one-tenth input of the same shape, not by the clock.
+function timed(file: string, before: string, unit: string, count: number) {
+  const full = unit.repeat(count);
+  expect(full.length).toBeLessThanOrEqual(1_000_000);
+  return expectLinearGrowth(`${file} ${unit.slice(0, 12)}`, {
+    full: () => classifyJvmManifest(file, before, full),
+    small: () => classifyJvmManifest(file, before, unit.repeat(count / 10)),
+  }).result;
 }
 
 describe('hardening: line-bounded Gradle variables', () => {
   // [claims: capabilities/jvm-manifest-bumps#gradle-brace-line-bounded]
   it('returns quickly on unterminated ${ fragments, with and without comment openers', () => {
     for (const file of GRADLE_FILES) {
-      const r = timed(file, 'x', '"a:b:${\n'.repeat(120_000));
+      const r = timed(file, 'x', '"a:b:${\n', 120_000);
       expect(r.refusals.length, file).toBeGreaterThan(0);
       expect(worstJvmBump([r]).bump).toBe('unknown');
-      expect(timed(file, 'x', '/*'.repeat(490_000)).refusals.length, file).toBeGreaterThan(0);
-      expect(timed(file, 'x', '//'.repeat(490_000)).refusals.length, file).toBeGreaterThan(0);
-      expect(timed(file, 'x', '"a:b:${/*\n'.repeat(95_000)).refusals.length, file).toBeGreaterThan(0);
+      expect(timed(file, 'x', '/*', 490_000).refusals.length, file).toBeGreaterThan(0);
+      expect(timed(file, 'x', '//', 490_000).refusals.length, file).toBeGreaterThan(0);
+      expect(timed(file, 'x', '"a:b:${/*\n', 95_000).refusals.length, file).toBeGreaterThan(0);
     }
   });
 

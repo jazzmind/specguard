@@ -14,6 +14,7 @@ import { resolve } from 'node:path';
 
 import { keySetCommand, keyStatusCommand } from './commands/key.js';
 import { loadSpecGuardEnv } from '../core/env.js';
+import { UNTRUSTED_NOTICE, untrustedRepoMode } from '../core/untrusted-repo.js';
 
 // Load .specguard/.env before any pipeline runs, so secrets are available even when the user
 // has not exported them in their shell (the repo's file wins over the workspace's).
@@ -31,10 +32,12 @@ import { healCommand } from './commands/heal.js';
 import {
   securityCommand,
   securityFixCommand,
+  securityPlanDiffCommand,
   securityPlanListCommand,
   securityPlanSetStatusCommand,
   securityPlanShowCommand,
   securityScanCommand,
+  securityTriageCommand,
 } from './commands/security.js';
 import { docsBuildCommand, docsCommand } from './commands/docs.js';
 import { commandTree, registerCommandTree } from '../core/guides.js';
@@ -98,6 +101,7 @@ program
   .version(_cliVersion, '-v, --version', 'print the SpecGuard version')
   .option('--config <path>', 'path to .specguard/config.json')
   .option('--json', 'emit machine-readable JSON result to stdout (suppresses human-readable output)')
+  .option('--untrusted', 'treat the repository as hostile: ignore its install/build commands, skip install scripts, run repo code with an allowlisted environment (same as SPECGUARD_UNTRUSTED_REPO=1; a container or VM is still recommended)')
   .option('--record', 'record every real LLM response into the replay directory (see llm.replay)')
   .showHelpAfterError('(add --help for usage)')
   // Throw instead of calling process.exit directly so we control exit codes.
@@ -110,6 +114,9 @@ program.hook('preAction', (thisCommand, actionCommand) => {
   for (let c: Command | null = actionCommand; c && c.parent; c = c.parent) names.unshift(c.name());
   setDefaultPipeline(names.join('-') || undefined);
   if (thisCommand.opts<{ record?: boolean }>().record) setRecordMode(true);
+  // Set in the real process environment before any config loads: this is the operator's switch, never the repo's.
+  if (thisCommand.opts<{ untrusted?: boolean }>().untrusted) process.env.SPECGUARD_UNTRUSTED_REPO = '1';
+  if (untrustedRepoMode()) process.stderr.write(`${UNTRUSTED_NOTICE}\n`);
 });
 
 // A refused LLM call (spend cap) must surface as exit code 8 even when the pipeline
@@ -386,7 +393,7 @@ const securityCmd = program
 
 securityCmd
   .command('scan')
-  .description('detect dependency advisories, code findings and secrets, review each capability spec for security flaws, and write a RemediationPlan')
+  .description('detect dependency advisories, code findings and secrets, review each capability spec for security flaws, and write a RemediationPlan. Exits 5 when unresolved findings remain in the plan, 0 when none do, 1 on a setup error. Semgrep rule sets: security.semgrep.configs (default auto) or SPECGUARD_SEMGREP_CONFIGS (comma list: registry ids such as p/owasp-top-ten, or local rule paths; real environment only); pin them for reproducible scans')
   .option('--min-severity <level>', 'lowest severity in the plan: critical | high | moderate | low (default remediate.minSeverity or high)')
   .option('--app <name>', 'limit to one app')
   .option('--no-spec-review', 'skip the model-based spec-level review')
@@ -396,20 +403,33 @@ securityCmd
   });
 
 securityCmd
+  .command('triage')
+  .description('have a fast model judge each open code finding (real flaw? fixable?); a fixable true positive becomes planned, everything else stays open. Never dismisses a finding. Secrets-class items are skipped. Exits 0 when it ran, even if some items failed (they are listed and stay open); non-zero only for setup errors, no model, budget exhausted, host-agent work pending, or when every item failed')
+  .option('--plan <file>', 'plan id or file (default latest)')
+  .option('--item <id>', 'triage one item')
+  .option('--max <n>', 'triage at most n items, highest severity first')
+  .option('--min-severity <level>', 'lowest severity to triage: critical | high | moderate | low')
+  .action(async (opts: { plan?: string; item?: string; max?: string; minSeverity?: string }, cmd: Command) => {
+    await securityTriageCommand(withGlobals(cmd, opts));
+  });
+
+securityCmd
   .command('fix')
-  .description('execute dependency and code items of a plan with the remediation executor (worktree, patch, re-run tests, behaviour verdict)')
+  .description('execute dependency and code items of a plan with the remediation executor (worktree, patch, re-run tests, behaviour verdict). --item narrows the run to that item; secrets-class items (and code in a file with a secret finding) are refused')
   .argument('[plan]', 'plan id, or latest (default)')
   .option('--item <id>', 'fix one item')
+  .option('--triaged', 'only items a model triaged as a fixable true positive (run `security triage` first)')
   .option('--pr', 'push the branch and open a pull request')
   .option('--dry-run', 'plan and verify in a temporary worktree without leaving a branch')
   .option('--no-llm', 'skip the model-based breaking-change analysis')
   .option('--allow-major', 'allow major-version upgrades')
+  .option('--verify', 'mark an item verified (not just fixed) only when the target finding is gone, nothing new appeared, behaviour is preserved and tests ran')
   .option('--ledger <file>', 'proof ledger the baseline starts from')
   .option('--app <name>', 'limit to one app')
   .action(
     async (
       plan: string | undefined,
-      opts: { item?: string; pr?: boolean; dryRun?: boolean; llm?: boolean; allowMajor?: boolean; ledger?: string; app?: string },
+      opts: { item?: string; verify?: boolean; triaged?: boolean; pr?: boolean; dryRun?: boolean; llm?: boolean; allowMajor?: boolean; ledger?: string; app?: string },
       cmd: Command,
     ) => {
       await securityFixCommand(withGlobals(cmd, { ...opts, planId: plan, noLlm: opts.llm === false }));
@@ -426,6 +446,14 @@ securityPlanCmd
   .argument('[plan]', 'plan id, or latest (default)', 'latest')
   .action(async (plan: string, _o: Record<string, never>, cmd: Command) => {
     await securityPlanShowCommand(plan, withGlobals(cmd, {}));
+  });
+securityPlanCmd
+  .command('diff')
+  .description('compare two plans: findings added, removed and unchanged (counted by detector, rule, path and message)')
+  .argument('<planA>', 'the earlier plan: an id, latest, or the path of a plan .json file')
+  .argument('<planB>', 'the later plan: an id, latest, or the path of a plan .json file')
+  .action(async (a: string, b: string, _o: Record<string, never>, cmd: Command) => {
+    await securityPlanDiffCommand(a, b, withGlobals(cmd, {}));
   });
 securityPlanCmd
   .command('set-status')
@@ -726,9 +754,10 @@ specCmd
   .option('--yes', 'write the specs without stopping at the capability map for review')
   .option('--from-map', 'continue from .specguard/spec-map.json (edit it first if needed)')
   .option('--force', 'overwrite specs that already exist')
+  .option('--restart', 'start again instead of continuing an interrupted run (cached summaries are still used)')
   .option('--guidance <text>', 'steer the clustering, for example the capability names to use')
   .option('--history <ids...>', 'ids of specs/history entries to link from every generated spec')
-  .action(async (opts: { yes?: boolean; fromMap?: boolean; force?: boolean; history?: string[]; guidance?: string }, cmd: Command) => {
+  .action(async (opts: { yes?: boolean; fromMap?: boolean; force?: boolean; restart?: boolean; history?: string[]; guidance?: string }, cmd: Command) => {
     await specDraftCommand(withGlobals(cmd, opts));
   });
 

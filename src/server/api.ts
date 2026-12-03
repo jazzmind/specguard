@@ -31,6 +31,7 @@ import { rollupRepo, rollupWorkspace, type WorkspaceRollup } from '../core/works
 import { PROJECT_NAME, WORKSPACE_NAME, type WorkspaceDef } from './central/backend.js';
 import { branchPlan, branchSarif } from './central/branch-routes.js';
 import { z } from 'zod';
+import { formatZodIssues } from '../core/zod-format.js';
 import { PlanStatusError, itemVersion, setItemStatus } from '../pipelines/security-plan.js';
 import { localRegistry, type ProjectRegistry, type ProjectSource } from './project.js';
 import { renderUi } from './ui.js';
@@ -217,10 +218,12 @@ export class Api {
       if (refused) return refused;
       if (scoped) return json(403, { error: `a credential limited to project "${scoped}" cannot define a workspace` });
       let parsed: z.infer<typeof WorkspaceBodySchema>;
+      let body: unknown;
       try {
-        parsed = WorkspaceBodySchema.parse(JSON.parse(req.body ?? ''));
+        body = JSON.parse(req.body ?? '');
+        parsed = WorkspaceBodySchema.parse(body);
       } catch (err) {
-        return json(400, { error: err instanceof z.ZodError ? err.errors.map((e) => `${e.path.join('.') || '(body)'}: ${e.message}`).join('; ') : 'the body is not valid JSON' });
+        return json(400, { error: err instanceof z.ZodError ? formatZodIssues(err, body, '(body)') : 'the body is not valid JSON' });
       }
       const def: WorkspaceDef = { name, ...(parsed.description ? { description: parsed.description } : {}), projects: parsed.projects, updatedAt: new Date().toISOString(), updatedBy: req.identity?.user ?? 'unknown' };
       await store.put(def);
@@ -357,12 +360,13 @@ export class Api {
       if (!Number.isInteger(expectedVersion) || expectedVersion < 0) return json(400, { error: 'If-Match must be the item version, a whole number' });
     }
     try {
-      const change = await setItemStatus(project.plans, planId, itemId, body.status, {
+      const apply = (): ReturnType<typeof setItemStatus> => setItemStatus(project.plans, planId, itemId, body.status as string, {
         by: req.identity?.user,
         ...(typeof body.note === 'string' ? { note: body.note } : {}),
         ...(typeof body.externalRef === 'string' ? { externalRef: body.externalRef } : {}),
         ...(expectedVersion !== undefined ? { expectedVersion } : {}),
       });
+      const change = await (project.exclusive ? project.exclusive(apply) : apply());
       this.opts.onAudit?.({ actor: req.identity?.user ?? 'unknown', action: 'plan.item.status', project: project.name, detail: `${change.plan.id}/${change.item.id}: ${change.was} -> ${change.item.status}` });
       return json(200, { plan: change.plan.id, item: change.item, was: change.was, version: itemVersion(change.item) });
     } catch (err) {
