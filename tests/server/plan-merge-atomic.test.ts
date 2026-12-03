@@ -1,3 +1,5 @@
+import { writeFileSync } from 'node:fs';
+import { newDb } from 'pg-mem';
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
@@ -8,6 +10,8 @@ import type { Snapshot } from '../../src/core/snapshot.js';
 import type { PlanStore } from '../../src/core/state/plan-store.js';
 import { buildSnapshot } from '../../src/pipelines/publish.js';
 import type { Backend } from '../../src/server/central/backend.js';
+import { fileBackend } from '../../src/server/central/file-backend.js';
+import { pgBackend, type Db } from '../../src/server/central/pg-backend.js';
 import { centralRegistry } from '../../src/server/central/registry.js';
 import { backendMakers, openPlan } from '../helpers/branch-fixture.js';
 import { makeV2Repo } from '../helpers/v2-repo.js';
@@ -98,5 +102,40 @@ describe.each(backendMakers)('plan merge on publish is atomic: %s [plan-merge-at
     failing = false;
     await flaky.publish(s);
     expect((await backend.plans('demo').read('p1'))!.items).toHaveLength(2);
+  });
+
+});
+
+const corruptible: Array<[string, () => Promise<{ backend: Backend; corrupt(id: string): Promise<void> }>]> = [
+  [
+    'file',
+    async () => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'sg-corrupt-'));
+      const backend = fileBackend(dir);
+      return { backend, corrupt: async (id) => { const loc = await backend.plans('demo').write(openPlan(id, 1)); writeFileSync(loc, '{"not":"a plan"}'); } };
+    },
+  ],
+  [
+    'postgres (pg-mem)',
+    async () => {
+      const pool = new (newDb().adapters.createPg().Pool)() as unknown as Db;
+      const backend = await pgBackend(pool);
+      return { backend, corrupt: async (id) => { await backend.plans('demo').write(openPlan(id, 1)); await pool.query('UPDATE sg_plans SET body = $1 WHERE project = $2 AND id = $3', ['{"not":"a plan"}', 'demo', id]); } };
+    },
+  ],
+];
+
+describe.each(corruptible)('a stored plan that does not parse: %s [plan-merge-atomic]', (_n, make) => {
+  // [claims: capabilities/gate-publish-anywhere#plan-merge-atomic]
+  it('is replaced by the published plan, and prune still runs', async () => {
+    const { backend, corrupt } = await make();
+    open.push(backend);
+    const reg = centralRegistry({ backend, llm, keep: 1, workDir: mkdtempSync(path.join(os.tmpdir(), 'sg-atomic-')) });
+    await reg.publish(await snap('p0'));
+    await corrupt('p1');
+    await reg.publish(await snap('p1'));
+    expect((await backend.plans('demo').read('p1'))!.items.filter((i) => i.id.startsWith('p1-'))).toHaveLength(2);
+    expect(await backend.snapshots.has('demo', 'c-p0', 'main')).toBe(false);
+    expect(await backend.snapshots.has('demo', 'c-p1', 'main')).toBe(true);
   });
 });

@@ -107,6 +107,12 @@ async function mergePlanAtomically(plans: PlanStore, incoming: RemediationPlan, 
       if (updated) return;
       const merged = mergePublishedPlan(await plans.read('latest'), incoming, now);
       if (await plans.create(merged)) return;
+      // create refused: the id exists. If it also does not read back, the stored plan does not parse; treat it as absent.
+      if ((await plans.read(incoming.id)) === null) {
+        process.stderr.write(`[warn] stored plan ${incoming.id} for ${project} does not parse; replacing it with the published plan\n`);
+        await plans.write(merged);
+        return;
+      }
     }
     throw new Error('plan store kept changing');
   } catch (e) {

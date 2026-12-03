@@ -255,9 +255,10 @@ function planStore(db: Db, project: string): PlanStore {
       throw new Error(`plan ${stem} is being changed too often to write; try again`);
     },
     async create(plan) {
-      const stem = planStem(plan.id);
-      const inserted = await db.query('INSERT INTO sg_plans (project, id, rev, body, updated_at) SELECT $1::text,$2::text,1,$3::text,$4::text WHERE NOT EXISTS (SELECT 1 FROM sg_plans WHERE project = $1 AND id = $2) ON CONFLICT (project, id) DO NOTHING', [project, stem, JSON.stringify(plan), new Date().toISOString()]);
-      return (inserted.rowCount ?? 0) === 1;
+      // The NOT EXISTS is redundant on real Postgres (the primary key plus ON CONFLICT already refuse a duplicate) but pg-mem
+      // reports a row for a skipped conflicting insert, so the test backend needs it to answer false.
+      const inserted = await db.query('INSERT INTO sg_plans (project, id, rev, body, updated_at) SELECT $1::text,$2::text,1,$3::text,$4::text WHERE NOT EXISTS (SELECT 1 FROM sg_plans WHERE project = $1 AND id = $2) ON CONFLICT (project, id) DO NOTHING RETURNING id', [project, planStem(plan.id), JSON.stringify(plan), new Date().toISOString()]);
+      return inserted.rows.length === 1;
     },
     async update(id, fn) {
       const resolved = await resolve(id);
