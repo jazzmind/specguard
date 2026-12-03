@@ -37,7 +37,7 @@ import type { PipelineResult, SpecGuardConfig } from '../core/types.js';
 import { emptyResult } from '../core/types.js';
 import { cliVersion } from '../core/version.js';
 import { loadTrace } from './check.js';
-import { freshLedger, loadEffectiveLedger, readOnlyLedgerStore } from './proof-sources.js';
+import { freshLedger, loadEffectiveLedger, readOnlyLedgerStore, sourceCounts } from './proof-sources.js';
 import { buildStatementInput } from './statement-input.js';
 
 const rootOf = (config: SpecGuardConfig): string => config.rootDir ?? process.cwd();
@@ -368,7 +368,7 @@ export async function runProofNotes(config: SpecGuardConfig, opts: ProofNotesOpt
   }
   if (opts.commit === undefined) {
     const eff = await loadEffectiveLedger(config);
-    const counts = [...eff.sourceOf.values()].reduce((n, s) => ({ ci: n.ci + (s.kind === 'note' && !eff.note?.provisional ? 1 : 0), local: n.local + (s.kind === 'local' ? 1 : 0) }), { ci: 0, local: 0 });
+    const counts = sourceCounts(eff);
     log(`effective evidence here: ${counts.ci} row(s) from the note, ${counts.local} from the local cache`);
     for (const w of eff.warnings) if (!result.messages.includes(`warning: ${w}`)) log(`warning: ${w}`);
   }

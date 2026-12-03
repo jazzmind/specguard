@@ -18,7 +18,7 @@ import { isSafeBaseRef } from './change-base.js';
 import { SpecGuardError } from './errors.js';
 import { ExitCode } from './exit-codes.js';
 import { parsePorcelain } from './git-scope.js';
-import { fitNote, mergeNotes, noteDigest, parseNote, type NoteParse, type ProofNote } from './proof-note.js';
+import { demoteToLocal, fitNote, mergeNotes, noteDigest, parseNote, type NoteParse, type ProofNote } from './proof-note.js';
 import { PROOF_STORE_DEFAULTS, type ProofStoreConfig } from './types.js';
 
 export interface NotesConfig {
@@ -366,6 +366,11 @@ export interface WriteOptions {
    * another note of the same commit. Without it the merged note keeps the newer note's summary.
    */
   refresh?: (merged: ProofNote) => ProofNote | Promise<ProofNote>;
+  /**
+   * True only when the existing note on this commit has passed its check-run verification. Otherwise every row of it is
+   * merged as local evidence: CI signs the merged bytes, so it vouches only for its own run's rows.
+   */
+  existingVerified?: boolean;
   /** Fetch, re-apply, push rounds. Default 5. */
   maxAttempts?: number;
   /** Jittered wait between rounds, in ms. Default 500 to 4000, doubling per round. */
@@ -416,7 +421,7 @@ export async function writeAndPushNote(root: string, c: NotesConfig, note: Proof
     let merged = false;
     let body: ProofNote = note;
     if (existing?.ok) {
-      body = existing.note.commit.toLowerCase() === commit ? mergeNotes(existing.note, note) : note;
+      body = existing.note.commit.toLowerCase() === commit ? mergeNotes(opts.existingVerified ? existing.note : demoteToLocal(existing.note), note) : note;
       merged = body !== note;
       if (merged && opts.refresh) body = await opts.refresh(body);
     } else if (existing?.reason === 'newer-version') {

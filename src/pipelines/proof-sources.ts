@@ -320,7 +320,7 @@ export function sourceCounts(eff: EffectiveLedger, specKey?: string): { ci: numb
     if (specKey !== undefined && specKeyOfKey(claim) !== specKey) continue;
     const layer = key.slice(key.indexOf('\u0000') + 1) as EvidenceLayer;
     const record = eff.ledger.proofs[claim];
-    const origin = (record ? layersOf(record)[layer]?.origin : undefined) ?? 'ci';
+    const origin = (record ? layersOf(record)[layer]?.origin : undefined) ?? 'local';
     if (source.kind === 'note' && !eff.note?.provisional && origin !== 'local') ci += 1;
     else local += 1;
   }

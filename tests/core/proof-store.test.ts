@@ -91,6 +91,26 @@ describe('proof store git plumbing [proof-store]', () => {
     expect(specs.filter((s) => s === '+refs/notes/specguard:refs/notes/specguard')).toHaveLength(1);
   });
 
+  // [claims: capabilities/proof-store#note-merge-demotes-unverified]
+  it('CI merging a note it did not verify makes that note\'s rows local, so a forged push-header note gains nothing', async () => {
+    const repo = newRepo();
+    const commit = repo.commit('a.txt', 'a');
+    const base = testNote(commit, { tree: repo.tree() });
+    const forged = { ...base, createdAt: '2026-10-25T00:00:00.000Z', rows: [{ ...base.rows[0], claim: 'capabilities/cart#forged', origin: 'ci' as const }, base.rows[0]] };
+    putRaw(repo.dir, commit, serializeNote(forged));
+    const ciRun = testNote(commit, { tree: repo.tree(), createdAt: '2026-10-25T05:00:00.000Z', rows: [{ ...base.rows[0], runId: 'run-ci', ingestedAt: '2026-10-25T05:00:00.000Z', origin: 'ci' as const }] });
+    const out = await writeAndPushNote(repo.dir, cfg, ciRun, { push: false });
+    expect(out).toMatchObject({ written: true, merged: true });
+    const read = readNote(repo.dir, cfg, commit);
+    if (!read?.ok) throw new Error('unreadable');
+    const origins = Object.fromEntries(read.note.rows.map((r) => [r.claim, r.origin]));
+    // CI's own run is ci; the forged row, and any row CI did not re-run, is local
+    expect(origins).toEqual({ 'capabilities/cart#forged': 'local', 'capabilities/cart#fee': 'ci' });
+    // a verified existing note keeps what it says
+    const verified = await writeAndPushNote(repo.dir, cfg, testNote(commit, { tree: repo.tree(), createdAt: '2026-10-25T06:00:00.000Z', rows: [] }), { push: false, existingVerified: true });
+    expect(verified).toMatchObject({ written: true, merged: true });
+  });
+
   // [claims: capabilities/proof-store#store-write-and-limits]
   it('writeAndPushNote creates the ref, stores the bytes serializeNote wrote (so the digest matches) and pushes', async () => {
     const remote = bareRemote();

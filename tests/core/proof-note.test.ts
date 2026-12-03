@@ -6,6 +6,7 @@ import {
   NOTE_HARD_LIMIT,
   NOTE_SOFT_LIMIT,
   compactLedger,
+  demoteToLocal,
   expandNote,
   fitNote,
   mergeNotes,
@@ -472,7 +473,8 @@ describe('per-row origin [proof-store]', () => {
     expect(originsOf(n)).toEqual({ 'capabilities/x#a': 'local', 'capabilities/x#b': 'ci', 'capabilities/x#c': 'ci' });
     expect(expandNote(n).proofs['capabilities/x#a'].layers?.unit?.origin).toBe('local');
     const local = note({ ci: { provider: 'other', event: 'local' }, rows: [row({ claim: 'capabilities/x#a' }), row({ claim: 'capabilities/x#b', origin: 'ci' })] });
-    expect(originsOf(local)).toEqual({ 'capabilities/x#a': 'local', 'capabilities/x#b': 'ci' });
+    // a row never ranks above its header: a `ci` claim inside a local-header note is still local
+    expect(originsOf(local)).toEqual({ 'capabilities/x#a': 'local', 'capabilities/x#b': 'local' });
   });
 
   // [claims: capabilities/proof-store#note-merge-keeps-row-origin]
@@ -485,9 +487,37 @@ describe('per-row origin [proof-store]', () => {
   });
 
   // [claims: capabilities/proof-store#note-merge-keeps-row-origin]
-  it('merging a row that already has an origin does not restamp it', () => {
-    const a = note({ createdAt: T1, ci: { provider: 'other', event: 'local' }, rows: [row({ claim: 'capabilities/x#a', origin: 'ci', ingestedAt: T1 })] });
-    expect(originsOf(mergeNotes(a, ciNote()))).toEqual({ 'capabilities/x#a': 'ci' });
+  it('a local-header row that claims ci is local after the merge, in either order, and CI-signed bytes keep it local', () => {
+    const a = note({ createdAt: T1, ci: { provider: 'other', event: 'local' }, rows: [row({ claim: 'capabilities/x#a', origin: 'ci', ingestedAt: T1 }), row({ claim: 'capabilities/x#z', origin: 'ci', ingestedAt: T1 })] });
+    for (const merged of [mergeNotes(a, ciNote()), mergeNotes(ciNote(), a)]) {
+      // x#a was re-run by CI (its own ci row wins); x#z only has the laptop's forged label
+      expect(originsOf(merged)).toEqual({ 'capabilities/x#a': 'ci', 'capabilities/x#z': 'local' });
+      expect(merged.rows.find((r) => r.claim === 'capabilities/x#z')?.origin).toBe('local');
+    }
+  });
+
+  // [claims: capabilities/proof-store#note-merge-keeps-row-origin]
+  it('across origins a failure always wins, then ci beats local, whatever ingestedAt says', () => {
+    const localPass = note({ createdAt: T2, ci: { provider: 'other', event: 'local' }, rows: [row({ claim: 'capabilities/x#a', verdict: 'proven', runId: 'run-l', ingestedAt: '2099-01-01T00:00:00.000Z' })] });
+    const ciFail = note({ createdAt: T1, ci: { provider: 'github', event: 'push' }, rows: [row({ claim: 'capabilities/x#a', verdict: 'failed', runId: 'run-c', ingestedAt: T1 })] });
+    for (const merged of [mergeNotes(localPass, ciFail), mergeNotes(ciFail, localPass)]) {
+      expect(merged.rows[0].verdict).toBe('failed');
+      expect(merged.rows[0].origin).toBe('ci');
+    }
+    const ciPass = note({ createdAt: T1, ci: { provider: 'github', event: 'push' }, rows: [row({ claim: 'capabilities/x#a', verdict: 'proven', runId: 'run-c', ingestedAt: T1 })] });
+    for (const merged of [mergeNotes(localPass, ciPass), mergeNotes(ciPass, localPass)]) expect(merged.rows[0].runId).toBe('run-c');
+    const localFail = note({ createdAt: T1, ci: { provider: 'other', event: 'local' }, rows: [row({ claim: 'capabilities/x#a', verdict: 'error', runId: 'run-l', ingestedAt: T1 })] });
+    const ciLatePass = note({ createdAt: T2, ci: { provider: 'github', event: 'push' }, rows: [row({ claim: 'capabilities/x#a', verdict: 'proven', runId: 'run-c', ingestedAt: T2 })] });
+    for (const merged of [mergeNotes(localFail, ciLatePass), mergeNotes(ciLatePass, localFail)]) expect(merged.rows[0].verdict).toBe('error');
+  });
+
+  // [claims: capabilities/proof-store#note-merge-keeps-row-origin]
+  it('demoteToLocal makes every row local and leaves the input alone', () => {
+    const forged = note({ ci: { provider: 'github', event: 'push' }, rows: [row({ claim: 'capabilities/x#a', origin: 'ci' }), row({ claim: 'capabilities/x#b' })] });
+    const demoted = demoteToLocal(forged);
+    expect(demoted.rows.map((r) => r.origin)).toEqual(['local', 'local']);
+    expect(forged.rows[0].origin).toBe('ci');
+    expect(originsOf(mergeNotes(demoted, ciNote()))).toEqual({ 'capabilities/x#a': 'ci', 'capabilities/x#b': 'local' });
   });
 
   // Compatibility: notes written before per-row origin existed must read, serialize and merge as they did.

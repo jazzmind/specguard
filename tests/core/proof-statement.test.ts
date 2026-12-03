@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+import { expandNote } from '../../src/core/proof-note.js';
+import { testNote } from '../helpers/notes-git.js';
 import { loadConfig } from '../../src/core/config.js';
 import { ExitCode } from '../../src/core/exit-codes.js';
 import {
@@ -196,6 +198,17 @@ describe('proof statement: certified rule [traceability-and-drift]', () => {
     expect(s.level).toBe('not-certified');
     // without requireCi the same evidence is only a note
     expect(find(statementFor({ claims: [claim('total', { proofOrigins: ['local'] })] }), 'CI_EVIDENCE_REQUIRED')).toBeUndefined();
+  });
+
+  // [claims: capabilities/traceability-and-drift#statement-certified-rule]
+  it('a row a local-header note labels ci is local evidence, so requireCi refuses certified on it', () => {
+    const laptop = { ...testNote('a'.repeat(40)), ci: { provider: 'other', event: 'local' } };
+    laptop.rows = [{ ...laptop.rows[0], origin: 'ci' as const }];
+    const origins = Object.values(expandNote(laptop).proofs).map((r) => r.origin ?? 'local');
+    expect(origins).toEqual(['local']);
+    const s = statementFor({ claims: [claim('total', { proofOrigins: origins })] }, policyWith({ requireCi: true }));
+    expect(s.level).not.toBe('certified');
+    expect(find(s, 'CI_EVIDENCE_REQUIRED')).toMatchObject({ blocking: true });
   });
 
   // [claims: capabilities/traceability-and-drift#statement-certified-rule]
