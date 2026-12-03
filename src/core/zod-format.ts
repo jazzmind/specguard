@@ -39,8 +39,9 @@ const redactor = createSecretRedactor();
 
 /** Shorten and mask text that is about to be echoed in an error. Messages reach logs, MCP results and the activity log. */
 export function safeEcho(text: string, max = MAX_SHOWN): string {
-  const clipped = text.length > max ? `${text.slice(0, max)}...` : text;
-  return redactor.text(clipped);
+  // Mask first: clipping first could leave the front of a secret that the mask no longer recognises.
+  const masked = redactor.text(text);
+  return masked.length > max ? `${masked.slice(0, max)}...` : masked;
 }
 
 /** A short scalar is shown (clipped and masked); anything structured is named by its type only. */

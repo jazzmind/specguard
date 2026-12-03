@@ -22318,8 +22318,8 @@ function valueAt(input2, path13) {
   return { found: current !== void 0, value: current };
 }
 function safeEcho(text, max = MAX_SHOWN) {
-  const clipped = text.length > max ? `${text.slice(0, max)}...` : text;
-  return redactor.text(clipped);
+  const masked = redactor.text(text);
+  return masked.length > max ? `${masked.slice(0, max)}...` : masked;
 }
 function show(value) {
   if (value === null) return "null";
@@ -22352,6 +22352,108 @@ var init_zod_format = __esm({
     init_redact();
     MAX_SHOWN = 60;
     redactor = createSecretRedactor();
+  }
+});
+
+// src/core/exit-codes.ts
+var ExitCode;
+var init_exit_codes = __esm({
+  "src/core/exit-codes.ts"() {
+    "use strict";
+    ExitCode = {
+      /** All checks passed / command succeeded. */
+      Success: 0,
+      /** Internal error (unexpected, config missing, bad args). */
+      InternalError: 1,
+      /** Validation failed (critical/major issues found). */
+      ValidationFailed: 2,
+      /** Drift detected (specs are stale). */
+      DriftDetected: 3,
+      /** Missing specs (uncovered features found by status). */
+      MissingSpecs: 4,
+      /** Security issues found. */
+      SecurityIssues: 5,
+      /** Heal failed (tests still broken after max retries). */
+      HealFailed: 7,
+      /** The LLM spend cap (`llm.budget`) was reached. */
+      BudgetExceeded: 8,
+      /**
+       * Model requests are waiting for the host coding agent (`llm.provider: "host"`): answer them
+       * (`specguard agent pending`, `specguard agent answer`) and rerun. Not a failure. Codes 9-11 belong to `remediate`.
+       */
+      AgentWorkPending: 12,
+      /**
+       * `check` found a blocking reason in a capability's proof statement (a pillar the project's `proof` gates make
+       * required is not satisfied). Only returned when a gate flag is on, after codes 2, 3 and 4 in precedence. 6 is
+       * invalid and 9-11 are `remediate`-scoped, hence 13.
+       */
+      NotCertified: 13
+    };
+  }
+});
+
+// src/core/errors.ts
+var SpecGuardError, ConfigNotFoundError, ConfigAmbiguousError, ConfigInvalidError, SpecFrontmatterError;
+var init_errors3 = __esm({
+  "src/core/errors.ts"() {
+    "use strict";
+    init_exit_codes();
+    SpecGuardError = class extends Error {
+      /** Suggested process exit code. */
+      exitCode;
+      /** Optional underlying cause. */
+      cause;
+      constructor(message, exitCode = ExitCode.InternalError, cause) {
+        super(message);
+        this.name = "SpecGuardError";
+        this.exitCode = exitCode;
+        this.cause = cause;
+        Object.setPrototypeOf(this, new.target.prototype);
+      }
+    };
+    ConfigNotFoundError = class _ConfigNotFoundError extends SpecGuardError {
+      /** An extra line for the person, when something other than a missing `init` explains it (an overlay that did not match). */
+      hint;
+      constructor(searchedFrom, hint) {
+        super(
+          `No config found (searched from ${searchedFrom}). Run \`specguard init\` to create one.${hint ? `
+${hint}` : ""}`,
+          ExitCode.InternalError
+        );
+        this.name = "ConfigNotFoundError";
+        if (hint) this.hint = hint;
+        Object.setPrototypeOf(this, _ConfigNotFoundError.prototype);
+      }
+    };
+    ConfigAmbiguousError = class _ConfigAmbiguousError extends SpecGuardError {
+      /** The overlay configs that claim the directory. */
+      candidates;
+      constructor(dir, candidates, opts = {}) {
+        const list = candidates.map((c) => `${c.config} (overlay ${c.overlayRoot}, app ${c.app})`).join(" and ");
+        const apps = [...new Set(candidates.flatMap((c) => c.repo ? [c.repo] : []))];
+        super(
+          opts.enclosing ? `More than one overlay config covers the git repository ${dir}: ${list}. Start from inside one of the apps (${apps.join(", ")}) or pass --config <path> / SPECGUARD_CONFIG=<path>.` : `More than one overlay config covers ${dir}: ${list}. Pick one with --config <path> or SPECGUARD_CONFIG=<path>.`,
+          ExitCode.InternalError
+        );
+        this.name = "ConfigAmbiguousError";
+        this.candidates = candidates;
+        Object.setPrototypeOf(this, _ConfigAmbiguousError.prototype);
+      }
+    };
+    ConfigInvalidError = class _ConfigInvalidError extends SpecGuardError {
+      constructor(message, cause) {
+        super(`Invalid config: ${message}`, ExitCode.InternalError, cause);
+        this.name = "ConfigInvalidError";
+        Object.setPrototypeOf(this, _ConfigInvalidError.prototype);
+      }
+    };
+    SpecFrontmatterError = class _SpecFrontmatterError extends SpecGuardError {
+      constructor(file2, message, cause) {
+        super(`Invalid spec frontmatter in ${file2}: ${message}`, ExitCode.InternalError, cause);
+        this.name = "SpecFrontmatterError";
+        Object.setPrototypeOf(this, _SpecFrontmatterError.prototype);
+      }
+    };
   }
 });
 
@@ -23143,7 +23245,11 @@ import path from "node:path";
 import { existsSync, mkdirSync, readFileSync, readdirSync as readdirSync2, renameSync, writeFileSync } from "node:fs";
 function readOutputLocations(root) {
   const file2 = locationsFile(root);
-  return existsSync(file2) ? schema.parse(JSON.parse(readFileSync(file2, "utf8"))) : { version: 1, apps: {} };
+  if (!existsSync(file2)) return { version: 1, apps: {} };
+  const raw = JSON.parse(readFileSync(file2, "utf8"));
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) throw new ConfigInvalidError(`output-locations.json is invalid: ${formatZodIssues(parsed.error, raw)}`, parsed.error);
+  return parsed.data;
 }
 function applyOutputLocations(config2) {
   const root = config2.rootDir ?? process.cwd();
@@ -23166,6 +23272,7 @@ var init_output_locations = __esm({
     "use strict";
     init_zod();
     init_zod_format();
+    init_errors3();
     init_dist2();
     outputKinds = ["specs", "tests.unit", "tests.integration", "tests.e2e", "docs", "plans"];
     schema = external_exports.object({ version: external_exports.literal(1), specPrefixes: external_exports.record(external_exports.string(), external_exports.string()).optional(), apps: external_exports.record(external_exports.string(), withoutProtoKey(external_exports.partialRecord(external_exports.enum(outputKinds), external_exports.string().min(1)))) });
@@ -23355,108 +23462,6 @@ var init_coverage = __esm({
     init_fxp();
     COVERAGE_FORMATS = ["lcov", "jacoco", "cobertura", "go"];
     COVERAGE_MAX_BYTES = 10 * 1024 * 1024;
-  }
-});
-
-// src/core/exit-codes.ts
-var ExitCode;
-var init_exit_codes = __esm({
-  "src/core/exit-codes.ts"() {
-    "use strict";
-    ExitCode = {
-      /** All checks passed / command succeeded. */
-      Success: 0,
-      /** Internal error (unexpected, config missing, bad args). */
-      InternalError: 1,
-      /** Validation failed (critical/major issues found). */
-      ValidationFailed: 2,
-      /** Drift detected (specs are stale). */
-      DriftDetected: 3,
-      /** Missing specs (uncovered features found by status). */
-      MissingSpecs: 4,
-      /** Security issues found. */
-      SecurityIssues: 5,
-      /** Heal failed (tests still broken after max retries). */
-      HealFailed: 7,
-      /** The LLM spend cap (`llm.budget`) was reached. */
-      BudgetExceeded: 8,
-      /**
-       * Model requests are waiting for the host coding agent (`llm.provider: "host"`): answer them
-       * (`specguard agent pending`, `specguard agent answer`) and rerun. Not a failure. Codes 9-11 belong to `remediate`.
-       */
-      AgentWorkPending: 12,
-      /**
-       * `check` found a blocking reason in a capability's proof statement (a pillar the project's `proof` gates make
-       * required is not satisfied). Only returned when a gate flag is on, after codes 2, 3 and 4 in precedence. 6 is
-       * invalid and 9-11 are `remediate`-scoped, hence 13.
-       */
-      NotCertified: 13
-    };
-  }
-});
-
-// src/core/errors.ts
-var SpecGuardError, ConfigNotFoundError, ConfigAmbiguousError, ConfigInvalidError, SpecFrontmatterError;
-var init_errors3 = __esm({
-  "src/core/errors.ts"() {
-    "use strict";
-    init_exit_codes();
-    SpecGuardError = class extends Error {
-      /** Suggested process exit code. */
-      exitCode;
-      /** Optional underlying cause. */
-      cause;
-      constructor(message, exitCode = ExitCode.InternalError, cause) {
-        super(message);
-        this.name = "SpecGuardError";
-        this.exitCode = exitCode;
-        this.cause = cause;
-        Object.setPrototypeOf(this, new.target.prototype);
-      }
-    };
-    ConfigNotFoundError = class _ConfigNotFoundError extends SpecGuardError {
-      /** An extra line for the person, when something other than a missing `init` explains it (an overlay that did not match). */
-      hint;
-      constructor(searchedFrom, hint) {
-        super(
-          `No config found (searched from ${searchedFrom}). Run \`specguard init\` to create one.${hint ? `
-${hint}` : ""}`,
-          ExitCode.InternalError
-        );
-        this.name = "ConfigNotFoundError";
-        if (hint) this.hint = hint;
-        Object.setPrototypeOf(this, _ConfigNotFoundError.prototype);
-      }
-    };
-    ConfigAmbiguousError = class _ConfigAmbiguousError extends SpecGuardError {
-      /** The overlay configs that claim the directory. */
-      candidates;
-      constructor(dir, candidates, opts = {}) {
-        const list = candidates.map((c) => `${c.config} (overlay ${c.overlayRoot}, app ${c.app})`).join(" and ");
-        const apps = [...new Set(candidates.flatMap((c) => c.repo ? [c.repo] : []))];
-        super(
-          opts.enclosing ? `More than one overlay config covers the git repository ${dir}: ${list}. Start from inside one of the apps (${apps.join(", ")}) or pass --config <path> / SPECGUARD_CONFIG=<path>.` : `More than one overlay config covers ${dir}: ${list}. Pick one with --config <path> or SPECGUARD_CONFIG=<path>.`,
-          ExitCode.InternalError
-        );
-        this.name = "ConfigAmbiguousError";
-        this.candidates = candidates;
-        Object.setPrototypeOf(this, _ConfigAmbiguousError.prototype);
-      }
-    };
-    ConfigInvalidError = class _ConfigInvalidError extends SpecGuardError {
-      constructor(message, cause) {
-        super(`Invalid config: ${message}`, ExitCode.InternalError, cause);
-        this.name = "ConfigInvalidError";
-        Object.setPrototypeOf(this, _ConfigInvalidError.prototype);
-      }
-    };
-    SpecFrontmatterError = class _SpecFrontmatterError extends SpecGuardError {
-      constructor(file2, message, cause) {
-        super(`Invalid spec frontmatter in ${file2}: ${message}`, ExitCode.InternalError, cause);
-        this.name = "SpecFrontmatterError";
-        Object.setPrototypeOf(this, _SpecFrontmatterError.prototype);
-      }
-    };
   }
 });
 

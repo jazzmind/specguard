@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 import { loadConfig } from '../../src/core/config.js';
 import { readOutputLocations } from '../../src/core/output-locations.js';
+import { parseSnapshot } from '../../src/core/snapshot.js';
 import { parseCatalogYaml } from '../../src/plugins/feature-catalog/catalog.js';
 
 const SECRET = 'sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
@@ -62,6 +63,33 @@ describe('schema error text never echoes secrets or large values [zod-error-text
     const msg = await configError({}, { test: { layers: { bogus: ['a'], unit: 'x' } } });
     expect(msg).toContain('Invalid test layer');
     expect(msg).toContain('layers.unit');
+  });
+
+  it('masks a secret that starts near the clip boundary, leaving no fragment', async () => {
+    const msg = await configError({ remediate: { sandbox: `${'a'.repeat(52)} ${SECRET}` } });
+    expect(msg).not.toContain('sk-');
+    expect(msg).not.toContain('AAAA');
+  });
+
+  it('masks secrets used as unknown keys and app names in output-locations.json, for the reader and for loadConfig', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'sg-zodfmt-'));
+    dirs.push(dir);
+    mkdirSync(path.join(dir, '.specguard'));
+    writeFileSync(path.join(dir, '.specguard', 'config.json'), JSON.stringify({ apps: [APP] }));
+    writeFileSync(path.join(dir, '.specguard', 'output-locations.json'), JSON.stringify({ version: 1, apps: { [GH]: { [SECRET]: 'x', specs: '' } } }));
+    for (const run of [() => readOutputLocations(dir), () => loadConfig(dir, { env: {} })]) {
+      let message = '';
+      try { await run(); } catch (err) { message = (err as Error).message; }
+      expect(message).toContain('output-locations.json is invalid');
+      expect(message).not.toContain(SECRET);
+      expect(message).not.toContain(GH);
+    }
+  });
+
+  it('masks a secret in a rejected snapshot', () => {
+    const r = parseSnapshot(JSON.stringify({ version: 1, project: SECRET, createdAt: 'x' }));
+    expect(r.ok).toBe(false);
+    expect(JSON.stringify(r)).not.toContain(SECRET);
   });
 
   it('masks a secret in a rejected catalog version and a workspace value', () => {

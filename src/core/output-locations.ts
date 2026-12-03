@@ -2,7 +2,8 @@
 import path from 'node:path';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { z } from 'zod';
-import { withoutProtoKey } from './zod-format.js';
+import { formatZodIssues, withoutProtoKey } from './zod-format.js';
+import { ConfigInvalidError } from './errors.js';
 import { globSync } from 'tinyglobby';
 import type { AppConfig, SpecGuardConfig } from './types.js';
 
@@ -14,7 +15,11 @@ export const locationsFile = (root: string): string => path.join(root, '.specgua
 
 export function readOutputLocations(root: string): OutputLocations {
   const file = locationsFile(root);
-  return existsSync(file) ? schema.parse(JSON.parse(readFileSync(file, 'utf8'))) : { version: 1, apps: {} };
+  if (!existsSync(file)) return { version: 1, apps: {} };
+  const raw: unknown = JSON.parse(readFileSync(file, 'utf8'));
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) throw new ConfigInvalidError(`output-locations.json is invalid: ${formatZodIssues(parsed.error, raw)}`, parsed.error);
+  return parsed.data;
 }
 
 export function saveOutputLocation(config: SpecGuardConfig, appName: string, kind: OutputKind, directory: string): void {
