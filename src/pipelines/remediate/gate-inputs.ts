@@ -109,7 +109,8 @@ export function baseFactsFrom(git: Exec, gitTop: string, wtDir: string, relRoot:
   if (resolved.status !== 0 || !/^[0-9a-f]{40,64}$/.test(baseCommit)) return undefined;
   // The remote-tracking ref may be stale: the branch on origin must be at the same commit. No fetch is done here.
   const remote = git(['ls-remote', 'origin', `refs/heads/${base}`], gitTop);
-  if (remote.status !== 0 || remote.stdout.trim().split(/\s+/)[0] !== baseCommit) return undefined;
+  const heads = remote.stdout.split('\n').map((l) => l.trim().split(/\s+/)).filter((c) => c.length === 2 && c[1] === `refs/heads/${base}`);
+  if (remote.status !== 0 || heads.length !== 1 || heads[0]![0] !== baseCommit) return undefined;
   const parent = git(['rev-parse', '--verify', '--quiet', `${commit}^`], wtDir);
   const facts: BaseFacts = { baseCommit, startedFrom: parent.status === 0 ? parent.stdout.trim() : undefined, autoMerge: { enabled: false } };
 

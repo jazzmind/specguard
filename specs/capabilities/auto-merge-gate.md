@@ -22,6 +22,7 @@ history:
   - 2026-12-02-brief-for-request-46-sg-4-four-more-auto
   - 2026-12-03-review-fixes-for-the-auto-merge-gate-inp
   - 2026-12-03-second-review-fixes-for-the-auto-merge-g
+  - 2026-12-03-third-review-gh-names-origin-s-repo-exac
 ---
 
 # Auto-merge Gate Inputs
@@ -102,6 +103,8 @@ This component adds those four facts as explicit inputs to the same pure policy.
 - `go.sum` carries no source, so a swapped Go module source is not detected by the lockfile reader.
 - npm and yarn sources are compared after cutting the URL at `/-/`; a registry whose tarball URLs have no `/-/` (GitHub Packages, for example), and an npm entry with no `resolved`, compare by the whole URL or as empty, so a version bump there reads as a changed source and is refused.
 - An approval file's author is not verified (see Security).
+- The working tree's `baseBranch` can target a side branch; the side branch's own committed config, approvals and required checks then govern that merge, not the default branch's.
+- Every gh call for the pull request names `--repo <owner/repo of origin>`; an origin URL that does not parse as owner/repo refuses to open the pull request and refuses to arm auto-merge, so a fork checkout's gh default repository is never used.
 
 ## Out of Scope
 - Any change to `src/core/jvm-manifest-bump.ts` or the JVM manifest capability; Maven and Gradle have no lockfile here, so a JVM change's lockfile input is absent and refused in this version.

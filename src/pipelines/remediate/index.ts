@@ -542,14 +542,14 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
       });
       rep.autoMerge = { eligible: decision.eligible, armed: false, reasons: decision.failed };
       if (decision.eligible) {
-        const armed = armAutoMerge(deps.gh, wt.dir, shipped.prUrl, shipped.base ?? '');
+        const armed = armAutoMerge(deps.gh, wt.dir, shipped.prUrl, shipped.base ?? '', shipped.repo);
         rep.autoMerge.armed = armed.armed;
         if (!armed.armed && armed.reason) rep.autoMerge.reasons.push(armed.reason);
       }
       const note = rep.autoMerge.armed
         ? 'Auto-merge is armed: GitHub merges this pull request when its required checks pass. Every proof was shown to hold again in every layer it was proven in.'
         : `Auto-merge was not armed, so a person merges this one:\n${rep.autoMerge.reasons.map((r) => `- ${r}`).join('\n')}`;
-      deps.gh(['pr', 'comment', shipped.prUrl, '--body', `**SpecGuard auto-merge policy**\n\n${note}`], wt.dir); // best effort: the decision is also in the report
+      deps.gh(['pr', 'comment', shipped.prUrl, '--body', `**SpecGuard auto-merge policy**\n\n${note}`, ...(shipped.repo ? ['--repo', shipped.repo] : [])], wt.dir); // best effort: the decision is also in the report
       c.log(`[auto-merge] ${item.branch}: ${rep.autoMerge.armed ? 'armed' : `not armed (${rep.autoMerge.reasons[0] ?? 'not eligible'})`}`);
       if (!rep.autoMerge.armed) for (const r of rep.autoMerge.reasons.slice(1)) c.log(`[auto-merge] ${item.branch}: ${r}`);
     }

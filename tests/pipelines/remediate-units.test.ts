@@ -16,7 +16,7 @@ import { detect } from '../../src/pipelines/remediate/detect.js';
 import { realGit } from '../../src/pipelines/remediate/git.js';
 import { chooseCandidate, existingWork, scoreRisk } from '../../src/pipelines/remediate/plan.js';
 import { importPattern, selectTests, specsForFiles } from '../../src/pipelines/remediate/select-tests.js';
-import { ship } from '../../src/pipelines/remediate/ship.js';
+import { originRepo, repoFromUrl, ship } from '../../src/pipelines/remediate/ship.js';
 import type { RemediateDeps, SastIssue } from '../../src/pipelines/remediate/types.js';
 import type { TestCaseResult } from '../../src/core/test-results.js';
 import { autoMergeDecision, type AutoMergeInput } from '../../src/core/auto-merge-policy.js';
@@ -459,6 +459,46 @@ describe('base facts refuse what the base commit does not vouch for [auto-merge-
     git('remote', 'set-url', 'origin', path.join(tmp(), 'gone'));
     expect(baseFactsFrom(realGit, dir, dir, '', cfgOf(dir), 'main', commit)).toBeUndefined();
     for (const bad of ['', '-x', 'a..b', 'x y', '@{-1}']) expect(baseFactsFrom(realGit, dir, dir, '', cfgOf(dir), bad, commit), bad).toBeUndefined();
+  });
+  // [claims: capabilities/auto-merge-gate#base-commit-start]
+  it('reads the origin ref from the second ls-remote column exactly, never a decoy', () => {
+    const { dir, commit } = mk(JSON.stringify({ remediate: { autoMerge: { enabled: true, trustRung: 'patch' } } }));
+    const sha = spawnSync('git', ['rev-parse', 'origin/main'], { cwd: dir, encoding: 'utf8' }).stdout.trim();
+    const withLs = (out: string) => ((args: string[], cwd: string) => (args[0] === 'ls-remote' ? { stdout: out, stderr: '', status: 0 } : realGit(args, cwd))) as typeof realGit;
+    const run = (out: string) => baseFactsFrom(withLs(out), dir, dir, '', cfgOf(dir), 'main', commit);
+    expect(run(`${sha}\trefs/heads/main\n`)).toBeDefined();
+    expect(run(`${sha}\trefs/heads/x/main\n`)).toBeUndefined(); // a decoy with the right commit
+    expect(run(`${sha}\trefs/heads/refs/heads/main\n`)).toBeUndefined();
+    expect(run(`${'0'.repeat(40)}\trefs/heads/main\n${sha}\trefs/heads/main\n`)).toBeUndefined(); // two answers
+    expect(run(`${sha} refs/heads/main extra\n`)).toBeUndefined();
+    expect(run('')).toBeUndefined();
+  });
+});
+
+describe('every gh call names the repository of origin [auto-merge-gate]', () => {
+  // [claims: capabilities/auto-merge-gate#base-commit-start]
+  it('passes --repo for origin to gh pr create, and refuses an origin it cannot read', () => {
+    expect(repoFromUrl('git@github.com:me/app.git')).toBe('me/app');
+    expect(repoFromUrl('https://github.com/me/app')).toBe('me/app');
+    expect(repoFromUrl('git@github.com-alias:me/app.git')).toBe('me/app');
+    expect(repoFromUrl('app')).toBeUndefined();
+    const { dir, git } = repo();
+    git('checkout', '-q', '-b', 'specguard/remediate/fork');
+    writeFileSync(path.join(dir, 'package.json'), '{"x":2}\n');
+    // a fork checkout: origin is the fork, and gh's own default repository would be somewhere else (upstream)
+    const forkGit = (url: string) => ((args: string[], cwd: string) => (args[0] === 'remote' && args[1] === 'get-url' ? { stdout: url + '\n', stderr: '', status: 0 } : args[0] === 'push' ? { stdout: '', stderr: '', status: 0 } : realGit(args, cwd))) as typeof realGit;
+    const calls: string[][] = [];
+    const gh = (args: string[]) => { calls.push(args); return { stdout: 'https://github.com/me/app/pull/9\n', stderr: '', status: 0 }; };
+    const args = (g: typeof realGit) => ({ git: g, gh, wtDir: dir, repoRoot: dir, branch: 'specguard/remediate/fork', scope: { type: 'dependency' as const, files: ['package.json'] }, commitMessage: 'fix: x', title: 't', bodyPath: path.join(tmp(), 'b.md'), body: 'b', verdict: 'PRESERVED' as const, pr: true });
+    expect(originRepo(forkGit('git@github.com:me/app.git'), dir)).toBe('me/app');
+    const res = ship(args(forkGit('git@github.com:me/app.git')));
+    expect(res.repo).toBe('me/app');
+    expect(calls[0]).toEqual(expect.arrayContaining(['--repo', 'me/app']));
+    // an origin URL that is not owner/repo: nothing is opened
+    writeFileSync(path.join(dir, 'package.json'), '{"x":3}\n');
+    calls.length = 0;
+    expect(() => ship(args(forkGit('nonsense')))).toThrow(/owner\/repo/);
+    expect(calls).toEqual([]);
   });
 });
 
