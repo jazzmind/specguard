@@ -16,7 +16,9 @@ import { makeRepo } from '../../helpers/repo.js';
 import { AREAS, FEATURES, generateFixture, type Fixture, type FixtureEndpoint } from './fixture.js';
 
 const mocked = llmGenerateObject as unknown as ReturnType<typeof vi.fn>;
-const REPORT = fileURLToPath(new URL('./benchmark-report.json', import.meta.url));
+/** The tracked report; rewritten only when SPECGUARD_BENCHMARK_WRITE=1, so a plain test run leaves the tree clean. */
+const TRACKED_REPORT = fileURLToPath(new URL('./benchmark-report.json', import.meta.url));
+let REPORT = TRACKED_REPORT;
 const CAP = 12_000;
 
 /** The stand-in leaves out the endpoints of every fifth file, so the known answer is not 100%. */
@@ -42,6 +44,7 @@ beforeAll(async () => {
   dir = repo.dir;
   rmSync(path.join(dir, 'src/core/awards.ts'));
   fixture = generateFixture(dir);
+  if (process.env.SPECGUARD_BENCHMARK_WRITE !== '1') REPORT = path.join(dir, 'benchmark-report.json');
 
   const stand = installStandIn(mocked, { ledgerRoot: dir });
   stand.synth = (prompt) => {

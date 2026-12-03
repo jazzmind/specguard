@@ -16,7 +16,7 @@ import { z } from 'zod';
 import { AgentWorkPendingError, pendingThisRun } from '../core/agent-work.js';
 import { llmGenerateObject, resolveTargets, usesHostAgent } from '../core/llm.js';
 import { fileExists, readFile } from '../core/reader.js';
-import { splitIntoPieces, MAX_FILE_CHARS, type SourcePiece } from '../core/source-pieces.js';
+import { splitIntoPieces, skipReason, MAX_FILE_CHARS, MAX_FILE_BYTES, MAX_PIECES_PER_FILE, type SourcePiece } from '../core/source-pieces.js';
 import type { CallTally } from '../core/spec-draft-progress.js';
 import { expandAppGlobs } from '../core/spec-key.js';
 import type { CapabilityPlanT } from '../core/spec-map.js';
@@ -94,6 +94,12 @@ const SUMMARY_SYSTEM =
   'You summarise one source file for a system-design review, or one part of a long file, or the part summaries of a long file to be combined into one. ' +
   'Say what functionality it provides to users or other parts of the system, ' +
   'not how it is implemented. Do not invent behaviour that is not in the file.';
+
+/** The configured limits on what one file may send: its size, and how many pieces of it are summarised. */
+export function fileLimits(config: SpecGuardConfig): { maxBytes: number; maxPieces: number } {
+  const whole = (n: unknown, fallback: number): number => (typeof n === 'number' && Number.isInteger(n) && n >= 1 ? n : fallback);
+  return { maxBytes: whole(config.granularity?.maxFileBytes, MAX_FILE_BYTES), maxPieces: whole(config.granularity?.maxPiecesPerFile, MAX_PIECES_PER_FILE) };
+}
 
 /** What a cached summary is valid for: the prompt and the model that wrote it. */
 export function summaryStamp(config: SpecGuardConfig): string {
@@ -241,11 +247,20 @@ export async function summarizeFiles(
   const ctx: UnitContext = { host: Boolean(summaryTarget && usesHostAgent(summaryTarget)), concurrency: opts.concurrency ?? 6, tally: opts.tally, done: opts.done, fresh: 0 };
 
   const pieceUnits: Unit[] = [];
-  const composed: Array<{ file: SourceFile; pieces: SourcePiece[]; ids: string[]; keys: string[] }> = [];
+  const composed: Array<{ file: SourceFile; pieces: SourcePiece[]; ids: string[]; keys: string[]; omitted: number }> = [];
   const single = new Map<string, string>();
+  const limits = fileLimits(config);
   for (const file of files) {
     const text = await readFile(file.abs);
-    const pieces = splitIntoPieces(file.rel, text);
+    const skipped = skipReason(text, limits.maxBytes);
+    if (skipped) {
+      opts.onLog?.(`[skip] ${file.rel}: ${skipped}; not summarised`);
+      continue;
+    }
+    const all = splitIntoPieces(file.rel, text);
+    const pieces = all.slice(0, limits.maxPieces);
+    const omitted = all.length - pieces.length;
+    if (omitted > 0) opts.onLog?.(`[warn] ${file.rel}: ${all.length} parts; only the first ${pieces.length} are summarised`);
     if (pieces.length === 1) {
       pieceUnits.push({ id: file.rel, key: pieceKey(stamp, text), body: text, prompt: `File: ${file.rel}\n\n--- SOURCE START ---\n${text}\n--- SOURCE END ---` });
       single.set(file.rel, file.rel);
@@ -258,10 +273,10 @@ export async function summarizeFiles(
         id: ids[i]!,
         key: keys[i]!,
         body: p.text,
-        prompt: `File: ${file.rel} (part ${p.index + 1} of ${pieces.length}, from line ${p.startLine})\n\n--- SOURCE START ---\n${p.text}\n--- SOURCE END ---`,
+        prompt: `File: ${file.rel} (part ${p.index + 1} of ${all.length}, from line ${p.startLine})\n\n--- SOURCE START ---\n${p.text}\n--- SOURCE END ---`,
       }),
     );
-    composed.push({ file, pieces, ids, keys });
+    composed.push({ file, pieces, ids, keys, omitted });
   }
 
   const out: Record<string, string> = {};
@@ -276,13 +291,17 @@ export async function summarizeFiles(
     const composeUnits: Unit[] = [];
     for (const c of composed) {
       const parts = c.pieces.map((p, i) => `${i + 1}. ${p.signature}: ${first.out.get(c.ids[i]!) ?? ''}`).join('\n');
-      const body = `This file is long, so it was summarised in ${c.pieces.length} parts. Combine the part summaries below into one summary of the whole file.\n\n${parts}`;
+      const more = c.omitted > 0 ? ` Only its first ${c.pieces.length} parts of ${c.pieces.length + c.omitted} were read.` : '';
+      const body = `This file is long, so it was summarised in ${c.pieces.length} parts.${more} Combine the part summaries below into one summary of the whole file.\n\n${parts}`;
       composeUnits.push({ id: c.file.rel, key: hashOf(`${stamp}|compose\n${c.keys.join(',')}`), body, prompt: `File: ${c.file.rel}\n\n${body}` });
     }
     const second = await summarizeUnits(config, composeUnits, cache, ctx);
     for (const u of composeUnits) {
       const summary = second.out.get(u.id);
-      if (summary !== undefined) out[u.id] = summary;
+      if (summary === undefined) continue;
+      const omitted = composed.find((c) => c.file.rel === u.id)?.omitted ?? 0;
+      // The note is added after caching, so it never makes the summary longer than the cap in the cache.
+      out[u.id] = omitted > 0 ? `${summary} [partial: ${omitted} later part(s) of this long file were not read]` : summary;
     }
     if (second.waiting) throw new AgentWorkPendingError(pendingThisRun());
   } finally {
@@ -381,9 +400,12 @@ export async function synthesizeCapability(config: SpecGuardConfig, input: Synth
   const stamp = summaryStamp(config);
   for (const f of input.ownedFiles) {
     const text = await readFile(f.abs);
-    if (text.length > MAX_FILE_CHARS) {
+    const skipped = skipReason(text, fileLimits(config).maxBytes);
+    if (skipped) {
+      shown[f.rel] = `(not shown: ${skipped})`;
+    } else if (text.length > MAX_FILE_CHARS) {
       cache ??= await readSummaryCache(rootOf(config));
-      shown[f.rel] = renderOutline(text.length, splitIntoPieces(f.rel, text), cache, stamp);
+      shown[f.rel] = renderOutline(text.length, splitIntoPieces(f.rel, text).slice(0, fileLimits(config).maxPieces), cache, stamp);
     } else shown[f.rel] = text;
     sizes[f.rel] = shown[f.rel]!.length;
   }

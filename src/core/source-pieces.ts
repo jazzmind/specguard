@@ -10,6 +10,17 @@ import path from 'node:path';
 
 /** Longest file, in characters, that is read as one piece. */
 export const MAX_FILE_CHARS = 12_000;
+/** Most pieces of one file that are summarised; the rest are left out and the summary says so. */
+export const MAX_PIECES_PER_FILE = 40;
+/** Largest file, in characters, that is summarised at all; a larger one is skipped. */
+export const MAX_FILE_BYTES = 1_000_000;
+
+/** Why a file is not sent to a model, or `undefined` when it may be: too large, or binary (a NUL byte in the first 8 KB). */
+export function skipReason(text: string, maxBytes = MAX_FILE_BYTES): string | undefined {
+  if (text.length > maxBytes) return `${text.length} characters is over the ${maxBytes} limit`;
+  if (text.slice(0, 8192).includes('\0')) return 'looks binary';
+  return undefined;
+}
 
 export interface SourcePiece {
   /** 0-based position in the file. */
@@ -69,12 +80,23 @@ function signatureOf(lines: string[], anchor: number, start: number): string {
   return [...decorators, head].join(' ').slice(0, SIGNATURE_MAX);
 }
 
-/** Cut text into chunks of at most `cap` characters that end on a line boundary; a line longer than `cap` stands alone. */
+/** Cut each line longer than `cap` into fragments of `cap` characters, so no line, and so no piece, can exceed the cap. */
+function splitLongLines(lines: string[], cap: number): string[] {
+  if (lines.every((l) => l.length <= cap)) return lines;
+  const out: string[] = [];
+  for (const line of lines) {
+    if (line.length <= cap) out.push(line);
+    else for (let at = 0; at < line.length; at += cap) out.push(line.slice(at, at + cap));
+  }
+  return out;
+}
+
+/** Cut text into chunks of at most `cap` characters that end on a line boundary; a line longer than `cap` is cut by character count first. */
 function chunk(lines: string[], cap: number): string[][] {
   const out: string[][] = [];
   let current: string[] = [];
   let size = 0;
-  for (const line of lines) {
+  for (const line of splitLongLines(lines, cap)) {
     if (current.length > 0 && size + line.length > cap) {
       out.push(current);
       current = [];
@@ -120,9 +142,13 @@ export function splitIntoPieces(file: string, text: string, cap = MAX_FILE_CHARS
     const parts = size <= cap ? [group.lines] : chunk(group.lines, cap);
     let line = group.start + 1;
     parts.forEach((part, k) => {
-      const signature = group.signature ? (k === 0 ? group.signature : `${group.signature} (part ${k + 1})`) : `lines ${line}-${line + part.length - 1}`;
-      pieces.push({ index: pieces.length, startLine: line, text: part.join(''), signature });
-      line += part.length;
+      const text = part.join('');
+      // A cut long line makes fragments without a line break, so lines are counted by their breaks.
+      const breaks = text.split('\n').length - 1;
+      const last = line + Math.max(0, text.endsWith('\n') ? breaks - 1 : breaks);
+      const signature = group.signature ? (k === 0 ? group.signature : `${group.signature} (part ${k + 1})`) : `lines ${line}-${last}`;
+      pieces.push({ index: pieces.length, startLine: line, text, signature });
+      line += breaks;
     });
   }
   return pieces;

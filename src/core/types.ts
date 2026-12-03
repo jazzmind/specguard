@@ -481,6 +481,10 @@ export interface GranularityConfig {
    * grows with the repository. Default 400.
    */
   levelThreshold?: number;
+  /** `spec draft` skips a source file larger than this many characters, or one that looks binary. Default 1,000,000. */
+  maxFileBytes?: number;
+  /** `spec draft` summarises at most this many pieces of one long file and says so in its summary. Default 40. */
+  maxPiecesPerFile?: number;
 }
 
 /** LLM provider configuration. */

@@ -22,12 +22,15 @@ docs:
 history:
   - 2026-12-02-sg-5-spec-draft-on-large-repositories
   - 2026-12-02-brief-for-request-8-sg-5-spec-draft-on-l
+  - 2026-12-03-bound-what-a-file-sends-and-resume-keys
 ---
 
 # Spec Draft at Scale
 
 ## Problem & Value
 `spec draft` was built for repositories of a few hundred files. On a large one it fails in three ways. A file longer than 12,000 characters is cut short before the fast model sees it, so the summary, and every requirement drawn from it, misses whatever lives past the cut. The clustering step asks for 8 to 15 capabilities whatever the size of the repository, so a 3,000-file system is forced into the same number of specs as a 300-file one and each spec becomes a vague umbrella. And a run that stops part way, because of a rate limit, a lost connection or a host agent that has not answered, starts again from the beginning and pays for the summaries and clustering a second time.
+
+Small repositories are not left exactly as they were. The summary cache moved to format v2 and the summary prompt version was bumped, so a repository drafted before is summarised once more; a file over 12,000 characters is now split by piece instead of cut; and a summary is held to 240 characters. What stays the same is the clustering path and target below the level threshold.
 
 This component makes the draft complete, proportionate and resumable. Every file is summarised in full, by top-level symbol where the language is understood and by fixed chunk otherwise. Clustering runs in levels when the repository is large, so the number of capabilities grows with it and stays under the configured maximum. Progress is recorded step by step, so a re-run repeats nothing already done. A benchmark on a generated fixture repository reports the share of endpoints that a claim covers and the model calls and cost the draft needed, so the maintainers can see whether a change to the prompts or the splitting made the draft better or only more expensive.
 
@@ -39,7 +42,7 @@ This component makes the draft complete, proportionate and resumable. Every file
 - A reviewer reads the cost line at the end of a draft run before approving a second run with a stronger model.
 
 ## Requirements
-- [ ] A source file longer than the per-file cap is split into pieces before summarising: in TypeScript, JavaScript, Python, Java, Kotlin and Go the pieces are top-level declarations (functions, classes, exported constants, route registrations) found by a line-based scanner that calls no model, and in any other language the pieces are fixed-size chunks that end on a line boundary; no piece is cut and the words `(truncated)` never appear in a prompt <!-- claim: pieces-not-cuts -->
+- [ ] A source file longer than the per-file cap is split into pieces before summarising: in TypeScript, JavaScript, Python, Java, Kotlin and Go the pieces are top-level declarations (functions, classes, exported constants, route registrations) found by a line-based scanner that calls no model, and in any other language the pieces are fixed-size chunks that end on a line boundary; no piece is cut at a place other than a line boundary, except a line longer than the cap, which is cut by character count, and the words `(truncated)` never appear in a prompt <!-- claim: pieces-not-cuts -->
 - [ ] A file's summary is composed from its piece summaries in one further fast-model call when it has more than one piece, and the composed summary is at most 240 characters like a single-file summary <!-- claim: composed-file-summary -->
 - [ ] Piece summaries are cached by piece content hash together with the prompt version and model, so when one function in a large file changes only that piece is summarised again and the rest come from the cache <!-- claim: piece-cache -->
 - [ ] When a capability spec is synthesised, a file that exceeds the per-file cap is shown to the model as an outline of its top-level symbols with their signatures and piece summaries rather than its first 12,000 characters, and the key-file budget counts the outline's length <!-- claim: key-file-outline -->
@@ -50,8 +53,13 @@ This component makes the draft complete, proportionate and resumable. Every file
 - [ ] A re-run of the same command on an unchanged inventory repeats no finished step: it makes no `summarize` call for files already summarised, no `cluster` call when the map was written for the same inventory hash, and no `spec-draft` call for a spec already written, and the test proves this by counting model calls across an interrupted run and its resumption <!-- claim: resume-repeats-nothing -->
 - [ ] Progress is discarded when the inventory hash changes or when `--restart` is given, and `--force` still overwrites existing spec files while reusing cached summaries <!-- claim: progress-invalidation -->
 - [ ] Each run ends with one line giving the number of model calls by pipeline name and the cost taken from the usage ledger, and the same figures are in the pipeline result's messages so the MCP tool returns them too <!-- claim: run-cost-line -->
+- [ ] What one file can send is bounded: no piece exceeds the per-file cap even when a line is longer than it (such a line is cut by character count), at most `granularity.maxPiecesPerFile` pieces (default 40) of a file are summarised and the file's summary says how many later parts were left out, and a file larger than `granularity.maxFileBytes` characters (default 1,000,000) or with a NUL byte in its first 8 KB is not summarised or shown to the synthesis model and each such skip is logged as `[skip]` <!-- claim: file-send-limits -->
+- [ ] Levelled clustering bounds its calls: areas smaller than a minimum size (the level threshold divided by 40, at least 2) are folded into `(other)` areas of at most the threshold's worth of files, and the number of areas is capped at twice the upper capability target by merging the smallest <!-- claim: area-bounds -->
+- [ ] Saved progress matches a run only when the inventory hash, the guidance and a hash of the settings that shape the draft (the capability target, `levelThreshold`, `maxCapabilities`, the file limits, the provider and the model) all match, so changing one of them starts the draft over <!-- claim: resume-settings -->
+- [ ] Progress records a hash of the capability map; when the map differs from the one the specs written so far came from (it was edited before `--from-map`), the list of specs written is cleared so `--force` writes them all again <!-- claim: map-edit-invalidates -->
 - [ ] A benchmark under `tests/benchmarks/spec-draft/` generates a fixture repository of at least 600 source files, including files longer than the per-file cap and HTTP route declarations the generator records as the expected endpoint list, with made-up names only and no real application named in the fixture, the benchmark or the spec tree <!-- claim: benchmark-fixture-generated -->
-- [ ] The benchmark runs `spec draft` end to end against a scripted model stand-in, lists the fixture's endpoints with the existing endpoint extractor, counts an endpoint as mapped when a capability owning its file has a requirement naming its method and path, and writes `benchmark-report.json` with the mapped share, the capability count, model calls by pipeline and cost <!-- claim: benchmark-report -->
+- [ ] The benchmark runs `spec draft` end to end against a scripted model stand-in, lists the fixture's endpoints with the existing endpoint extractor, counts an endpoint as mapped when a capability owning its file has a requirement naming its method and path, and writes a report with the mapped share, the capability count, model calls by pipeline and cost <!-- claim: benchmark-report -->
+- [ ] The benchmark measures the plumbing (splitting, clustering calls, resume, ownership, cost accounting) against a scripted stand-in, not the quality of a draft a real model would write; the report goes to a temporary directory and is written to `tests/benchmarks/spec-draft/benchmark-report.json` only when `SPECGUARD_BENCHMARK_WRITE=1` <!-- claim: benchmark-plumbing-only -->
 - [ ] The benchmark test asserts the report's shape and that the mapped share equals the known answer the stand-in was scripted to produce; it does not assert a pass mark, which a person sets separately <!-- claim: benchmark-no-pass-mark -->
 
 ## Scenarios
@@ -94,11 +102,12 @@ Source pieces go to the configured model through the shared LLM layer, which app
 
 ## Interfaces
 - CLI: `specguard spec draft [--yes] [--from-map] [--force] [--restart] [--history <ids...>] [--guidance <text>]`.
-- Config: `granularity.target`, `granularity.maxCapabilities`, `granularity.levelThreshold` (default 400).
-- Files: `.specguard/cache/summaries.json` (piece-aware), `.specguard/cache/spec-draft-progress.json`, `.specguard/spec-map.json`, `tests/benchmarks/spec-draft/benchmark-report.json`.
+- Config: `granularity.target`, `granularity.maxCapabilities`, `granularity.levelThreshold` (default 400), `granularity.maxFileBytes` (default 1,000,000), `granularity.maxPiecesPerFile` (default 40).
+- Files: `.specguard/cache/summaries.json` (piece-aware), `.specguard/cache/spec-draft-progress.json`, `.specguard/spec-map.json`, `tests/benchmarks/spec-draft/benchmark-report.json` (written on request).
 - Exit codes unchanged: 0 success, 2 validation failure, agent-work-pending when the host agent has not answered.
 
 ## Out of Scope
+- A lock between two `spec draft` runs started at once in the same repository: they can overwrite each other's progress file. This is a known limit.
 - A benchmark pass mark or a gate that fails on it (a person sets the mark after seeing the first report).
 - Tree-sitter or other parser-based symbol extraction; the line-based scanner covers the six listed languages and chunks the rest.
 - Levelled clustering in `spec consolidate`, and resuming `spec consolidate` or `reverse`.

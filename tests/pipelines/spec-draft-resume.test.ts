@@ -158,6 +158,40 @@ describe('spec draft progress invalidation [invalidation]', () => {
     expect(progress().inventoryHash).not.toBe(before);
   });
 
+  // [claims: capabilities/spec-draft-at-scale#resume-settings]
+  it('discards progress when a setting that shapes the draft changes, and keeps it when none does [settings]', async () => {
+    await interrupted();
+    await runSpecDraft(await loadConfig(repo.dir), { yes: true });
+    // Same settings: only the merge was left.
+    expect(stand.count('cluster')).toBe(1);
+
+    await interrupted();
+    const cfg = JSON.parse(readFileSync(path.join(repo.dir, '.specguard/config.json'), 'utf8')) as Record<string, unknown>;
+    cfg.granularity = { levelThreshold: 300 };
+    writeFileSync(path.join(repo.dir, '.specguard/config.json'), JSON.stringify(cfg));
+    await runSpecDraft(await loadConfig(repo.dir), { yes: true });
+    // New settings: the areas are clustered again as well as merged.
+    expect(stand.count('cluster')).toBe(5);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#map-edit-invalidates]
+  it('does not skip specs written from an older map when --force follows an edited map [edited-map]', async () => {
+    const config = await loadConfig(repo.dir);
+    stand.failSynthFrom = 6;
+    await runSpecDraft(config, { yes: true });
+    expect(progress().specs).toHaveLength(5);
+
+    const mapFile = path.join(repo.dir, '.specguard/spec-map.json');
+    const map = JSON.parse(readFileSync(mapFile, 'utf8')) as { capabilities: Array<{ title: string }> };
+    map.capabilities[0]!.title = 'Edited title';
+    writeFileSync(mapFile, JSON.stringify(map));
+
+    stand.failSynthFrom = undefined;
+    stand.calls.length = 0;
+    await runSpecDraft(config, { yes: true, fromMap: true, force: true });
+    expect(stand.count('spec-draft')).toBe(CAPABILITIES);
+  });
+
   // [claims: capabilities/spec-draft-at-scale#progress-invalidation]
   it('discards progress with --restart, keeping the cached summaries [restart]', async () => {
     await interrupted();

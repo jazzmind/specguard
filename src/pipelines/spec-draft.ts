@@ -17,7 +17,7 @@ import { llmGenerateObject } from '../core/llm.js';
 import { readUsageLog } from '../core/llm-usage.js';
 import { mergeClaims } from '../core/claim-migration.js';
 import { expandGlobs, fileExists, readFile } from '../core/reader.js';
-import { CallTally, freshProgress, inventoryHashOf, readProgress, writeProgress, type DraftProgress } from '../core/spec-draft-progress.js';
+import { CallTally, freshProgress, hashValue, inventoryHashOf, readProgress, writeProgress, type DraftProgress } from '../core/spec-draft-progress.js';
 import { specsRootDir } from '../core/spec-key.js';
 import {
   checkSpecMap,
@@ -36,6 +36,7 @@ import { writeFile } from '../core/writer.js';
 import {
   collectSourceFiles,
   collectTestFiles,
+  fileLimits,
   rootOf,
   summarizeFiles,
   synthesizeCapability,
@@ -147,9 +148,11 @@ export async function proposeSpecMap(
 
 /**
  * Group files into areas by top directory. An area with more files than `limit` is split by its next directory down,
- * so a repository whose code all sits under `src/` is still divided.
+ * so a repository whose code all sits under `src/` is still divided. With `minSize`, areas smaller than that are folded
+ * together (neighbours in path order, at most `limit` files in each) into `(other)` areas; with `maxAreas`, the smallest
+ * areas are merged until no more than that many remain, so the number of clustering calls stays bounded.
  */
-export function groupAreas(rels: string[], limit: number): Map<string, string[]> {
+export function groupAreas(rels: string[], limit: number, bounds: { minSize?: number; maxAreas?: number } = {}): Map<string, string[]> {
   const out = new Map<string, string[]>();
   const place = (group: string[], depth: number): void => {
     const buckets = new Map<string, string[]>();
@@ -166,6 +169,23 @@ export function groupAreas(rels: string[], limit: number): Map<string, string[]>
     }
   };
   place(rels, 1);
+
+  const minSize = bounds.minSize ?? 1;
+  if (minSize > 1) {
+    const small = [...out].filter(([, members]) => members.length < minSize);
+    if (small.length > 1) {
+      for (const [key] of small) out.delete(key);
+      const pool = small.flatMap(([, members]) => members).sort();
+      for (let at = 0, n = 1; at < pool.length; at += limit, n += 1) out.set(n === 1 ? '(other)' : `(other ${n})`, pool.slice(at, at + limit));
+    }
+  }
+  const maxAreas = bounds.maxAreas ?? Number.POSITIVE_INFINITY;
+  for (let n = 1; out.size > maxAreas && out.size > 1; n += 1) {
+    const [a, b] = [...out].sort(([ka, ma], [kb, mb]) => ma.length - mb.length || ka.localeCompare(kb));
+    out.delete(a![0]);
+    out.delete(b![0]);
+    out.set(`(merged ${n})`, [...a![1], ...b![1]].sort());
+  }
   return out;
 }
 
@@ -210,7 +230,7 @@ async function clusterSingleLevel(ctx: ClusterContext): Promise<MapCheck> {
 /** Cluster each area on its own, then merge the area results into the final map with one more call. */
 async function clusterLevelled(ctx: ClusterContext, threshold: number): Promise<MapCheck> {
   const byRel = new Map(ctx.files.map((f) => [f.rel, f]));
-  const areas = groupAreas(ctx.files.map((f) => f.rel), threshold);
+  const areas = groupAreas(ctx.files.map((f) => f.rel), threshold, { minSize: Math.max(2, Math.ceil(threshold / 40)), maxAreas: Math.max(1, 2 * ctx.target[1]) });
   ctx.log(`[info] clustering ${ctx.files.length} files in ${areas.size} area(s), then merging`);
 
   for (const [key, rels] of areas) {
@@ -283,10 +303,24 @@ async function draft(config: SpecGuardConfig, opts: SpecDraftOpts, result: Pipel
   // or once that run finished everything: then this is a new draft.
   const guidance = opts.guidance?.trim() ?? '';
   const inventoryHash = await inventoryHashOf(files);
+  // The settings count too: another target, threshold, file limit or model is a different draft.
+  const settings = hashValue({ target, levelThreshold: levelThresholdOf(config.granularity), maxCapabilities: config.granularity?.maxCapabilities ?? null, limits: fileLimits(config), provider: config.llm.provider, model: config.llm.model });
   const earlier = opts.restart ? null : await readProgress(root);
-  const progress = earlier && earlier.inventoryHash === inventoryHash && earlier.guidance === guidance && !earlier.systemWritten ? earlier : freshProgress(inventoryHash, guidance);
+  const progress =
+    earlier && earlier.inventoryHash === inventoryHash && earlier.guidance === guidance && earlier.settings === settings && !earlier.systemWritten
+      ? earlier
+      : freshProgress(inventoryHash, guidance, settings);
   const save = (): Promise<void> => writeProgress(root, progress);
   await save();
+
+  // Specs written so far belong to one map: when the map changes (an edit before `--from-map`), they are not its specs.
+  const syncMap = async (map: SpecMap): Promise<void> => {
+    const mapHash = hashValue(map);
+    if (progress.mapHash === mapHash) return;
+    if (progress.mapHash !== '') progress.specs = [];
+    progress.mapHash = mapHash;
+    await save();
+  };
 
   const summarize = async (): Promise<Record<string, string>> => {
     const done = new Set<string>();
@@ -309,10 +343,12 @@ async function draft(config: SpecGuardConfig, opts: SpecDraftOpts, result: Pipel
       return result;
     }
     check = await checkMap(saved);
+    await syncMap(check.map);
   } else {
     const saved = progress.mapWritten ? await readSpecMap(root) : null;
     if (saved) {
       check = await checkMap(saved);
+      await syncMap(check.map);
       log('[info] using the capability map an earlier run wrote for these sources');
     } else {
       const tests = await collectTestFiles(config);
@@ -322,6 +358,7 @@ async function draft(config: SpecGuardConfig, opts: SpecDraftOpts, result: Pipel
       check = files.length > threshold ? await clusterLevelled(ctx, threshold) : await clusterSingleLevel(ctx);
       await writeSpecMap(root, check);
       progress.mapWritten = true;
+      await syncMap(check.map);
       await save();
       log(`[info] wrote capability map: ${check.map.capabilities.length} capabilities, ${check.unowned.length} unowned file(s)`);
     }

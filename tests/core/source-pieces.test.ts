@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { splitIntoPieces } from '../../src/core/source-pieces.js';
+import { skipReason, splitIntoPieces } from '../../src/core/source-pieces.js';
 
 const sigs = (file: string, text: string, cap: number): string[] => splitIntoPieces(file, text, cap).map((p) => p.signature);
 const joined = (file: string, text: string, cap: number): string => splitIntoPieces(file, text, cap).map((p) => p.text).join('');
@@ -97,11 +97,37 @@ describe('source pieces [source-pieces]', () => {
   });
 
   // [claims: capabilities/spec-draft-at-scale#pieces-not-cuts]
-  it('never cuts a line, even one longer than the cap', () => {
+  it('cuts a line longer than the cap only by character count, and the pieces still join to the file', () => {
     const long = 'x'.repeat(500);
     const text = `short\n${long}\nshort again\n`;
     const pieces = splitIntoPieces('data/x.txt', text, 100);
-    expect(pieces.some((p) => p.text.includes(long))).toBe(true);
+    for (const p of pieces) expect(p.text.length).toBeLessThanOrEqual(100);
     expect(pieces.map((p) => p.text).join('')).toBe(text);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#file-send-limits]
+  it('cuts a line longer than the cap by character count, so no piece exceeds the cap and the pieces still join to the file [long-line]', () => {
+    const text = `export const a = 1;\n${'x'.repeat(2_500)}\nexport const b = 2;\n`;
+    const pieces = splitIntoPieces('src/min.ts', text, 1_000);
+    expect(pieces.length).toBeGreaterThan(3);
+    for (const p of pieces) expect(p.text.length).toBeLessThanOrEqual(1_000);
+    expect(pieces.map((p) => p.text).join('')).toBe(text);
+    // Line numbers follow the line breaks, not the fragments.
+    expect(pieces[pieces.length - 1]!.startLine).toBeGreaterThanOrEqual(2);
+    expect(pieces.at(-1)!.text.endsWith('export const b = 2;\n')).toBe(true);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#file-send-limits]
+  it('cuts one huge line with no line break at all into pieces of the cap [one-line]', () => {
+    const pieces = splitIntoPieces('dist/bundle.js', 'y'.repeat(25_000), 12_000);
+    expect(pieces.map((p) => p.text.length)).toEqual([12_000, 12_000, 1_000]);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#file-send-limits]
+  it('skips a file over the size ceiling and a file with a NUL byte in its first 8 KB [skip-reason]', () => {
+    expect(skipReason('small\n')).toBeUndefined();
+    expect(skipReason('x'.repeat(2_000), 1_000)).toContain('over the 1000 limit');
+    expect(skipReason(`ab\0cd${'x'.repeat(100)}`)).toBe('looks binary');
+    expect(skipReason(`${'x'.repeat(9_000)}\0`)).toBeUndefined();
   });
 });

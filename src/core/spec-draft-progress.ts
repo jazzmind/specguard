@@ -21,6 +21,10 @@ const ProgressSchema = z.object({
   inventoryHash: z.string(),
   /** The maintainers' guidance the map was made with: a different steer is a different map. */
   guidance: z.string(),
+  /** Hash of the settings that shape the draft (granularity, level threshold, file limits, provider and model): a change makes a different draft. */
+  settings: z.string(),
+  /** Hash of the capability map the specs were written from; empty until a map exists. A different map means the specs written so far are not its specs. */
+  mapHash: z.string(),
   /** Cache keys of the summaries done. */
   summaries: z.array(z.string()),
   /** Levelled clustering: the result for each area, by area key. */
@@ -34,9 +38,12 @@ const ProgressSchema = z.object({
 
 export type DraftProgress = z.infer<typeof ProgressSchema>;
 
-export function freshProgress(inventoryHash: string, guidance: string): DraftProgress {
-  return { version: 1, inventoryHash, guidance, summaries: [], areas: {}, mapWritten: false, specs: [], systemWritten: false };
+export function freshProgress(inventoryHash: string, guidance: string, settings = ''): DraftProgress {
+  return { version: 1, inventoryHash, guidance, settings, mapHash: '', summaries: [], areas: {}, mapWritten: false, specs: [], systemWritten: false };
 }
+
+/** A short hash of any JSON-serialisable value, for the settings and the map a run is keyed on. */
+export const hashValue = (value: unknown): string => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex').slice(0, 16);
 
 /** Hash of what the draft is made from. A file renamed, added, removed or edited gives a different hash. */
 export async function inventoryHashOf(files: Array<{ rel: string; abs: string }>): Promise<string> {

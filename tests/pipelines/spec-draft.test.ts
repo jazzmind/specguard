@@ -8,7 +8,7 @@ vi.mock('../../src/core/llm.js', () => ({ llmGenerateObject: vi.fn(), llmGenerat
 import { loadConfig } from '../../src/core/config.js';
 import { llmGenerateObject } from '../../src/core/llm.js';
 import { buildSpecGraph } from '../../src/core/spec-graph.js';
-import { capabilityTarget, runSpecDraft, scaledTarget } from '../../src/pipelines/spec-draft.js';
+import { capabilityTarget, groupAreas, runSpecDraft, scaledTarget } from '../../src/pipelines/spec-draft.js';
 import { runSpecIndex } from '../../src/pipelines/spec-index.js';
 import { installStandIn } from '../helpers/draft-model.js';
 import { makeRepo, type TmpRepo } from '../helpers/repo.js';
@@ -396,5 +396,91 @@ describe('spec draft at scale [scale]', () => {
     expect(cost[0]).toBe('[cost] model calls: cluster 1, spec-draft 3, summarize 3; cost $0.0700 from the usage ledger');
     expect(r.messages[r.messages.length - 1]).toBe(cost[0]);
     expect(lines).toContain(cost[0]);
+  });
+});
+
+describe('spec draft file limits [limits]', () => {
+  let stand: ReturnType<typeof installStandIn>;
+  const summarizePrompts = (): string[] => stand.prompts('summarize');
+  const sent = (): number => summarizePrompts().reduce((n, p) => n + p.length, 0);
+
+  beforeEach(() => {
+    stand = installStandIn(mocked);
+    repo = freshRepo();
+    repo.write('src/app/main.ts', 'export const main = 1;\n');
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#file-send-limits]
+  it('never sends a piece longer than the cap for a file that is one very long line [long-line]', async () => {
+    repo.write('src/app/min.ts', `export const data = "${'z'.repeat(300_000)}";`);
+    await runSpecDraft(await loadConfig(repo.dir), { yes: true });
+    const pieces = summarizePrompts().filter((p) => p.includes('src/app/min.ts') && p.includes('--- SOURCE START ---'));
+    expect(pieces.length).toBeGreaterThan(20);
+    for (const p of pieces) expect(p.length).toBeLessThan(12_000 + 400);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#file-send-limits]
+  it('summarises at most the configured number of pieces of one file and says so in its summary [piece-cap]', async () => {
+    repo = freshRepo({ granularity: { maxPiecesPerFile: 3 } });
+    repo.write('src/app/big.ts', bigFile());
+    const lines: string[] = [];
+    await runSpecDraft(await loadConfig(repo.dir), { yes: true, onLog: (l) => lines.push(l) });
+    expect(summarizePrompts().filter((p) => p.includes('--- SOURCE START ---'))).toHaveLength(3);
+    const compose = summarizePrompts().find((p) => p.includes('Combine'))!;
+    expect(compose).toContain('Only its first 3 parts of 6 were read');
+    expect(lines.some((l) => l.startsWith('[warn] src/app/big.ts: 6 parts; only the first 3'))).toBe(true);
+    const line = stand.prompts('cluster')[0]!.split('\n').find((l) => l.startsWith('src/app/big.ts — '))!;
+    expect(line).toContain('[partial: 3 later part(s)');
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#file-send-limits]
+  it('skips a file over the size ceiling and logs it, so it costs no call [oversized]', async () => {
+    repo = freshRepo({ granularity: { maxFileBytes: 50_000 } });
+    repo.write('src/app/main.ts', 'export const main = 1;\n');
+    repo.write('src/app/generated.ts', `export const t = [\n${'  1,\n'.repeat(20_000)}];\n`);
+    const lines: string[] = [];
+    await runSpecDraft(await loadConfig(repo.dir), { yes: true, onLog: (l) => lines.push(l) });
+    expect(summarizePrompts().some((p) => p.includes('generated.ts'))).toBe(false);
+    expect(summarizePrompts()).toHaveLength(1);
+    expect(lines.some((l) => l.startsWith('[skip] src/app/generated.ts: ') && l.includes('over the 50000 limit'))).toBe(true);
+    expect(sent()).toBeLessThan(2_000);
+    // The file is still owned and the draft is complete.
+    for (const c of stand.calls.filter((c) => c.pipeline === 'spec-draft')) expect(c.prompt).not.toContain('  1,\n  1,\n');
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#file-send-limits]
+  it('skips a file with a NUL byte in its first 8 KB and logs it [binary]', async () => {
+    repo.write('src/app/blob.ts', `PK\u0003\u0004\0\0${'q'.repeat(30_000)}`);
+    const lines: string[] = [];
+    await runSpecDraft(await loadConfig(repo.dir), { yes: true, onLog: (l) => lines.push(l) });
+    expect(summarizePrompts().some((p) => p.includes('blob.ts'))).toBe(false);
+    expect(lines).toContain('[skip] src/app/blob.ts: looks binary; not summarised');
+    for (const c of stand.calls) expect(c.prompt).not.toContain('qqqqqqqq');
+  });
+});
+
+describe('spec draft area bounds [areas]', () => {
+  // [claims: capabilities/spec-draft-at-scale#area-bounds]
+  it('folds tiny areas together and caps the number of areas [group-areas]', () => {
+    const rels = Array.from({ length: 450 }, (_, i) => `src/d${i}/f${i}.ts`);
+    const unbounded = groupAreas(rels, 400);
+    expect(unbounded.size).toBe(450);
+    const bounded = groupAreas(rels, 400, { minSize: 10, maxAreas: 30 });
+    expect(bounded.size).toBeLessThanOrEqual(30);
+    expect([...bounded.values()].flat().sort()).toEqual([...rels].sort());
+    const capped = groupAreas([...rels, ...Array.from({ length: 200 }, (_, i) => `lib/big${i % 5}/f${i}.ts`)], 400, { maxAreas: 4 });
+    expect(capped.size).toBeLessThanOrEqual(4);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#area-bounds]
+  it('keeps the clustering calls bounded for 450 one-file directories [tiny-directories]', async () => {
+    const stand = installStandIn(mocked);
+    repo = freshRepo();
+    for (let i = 0; i < 450; i += 1) repo.write(`src/d${i}/f${i}.ts`, `export const f${i} = ${i};\n`);
+    await runSpecDraft(await loadConfig(repo.dir), {});
+    const target = capabilityTarget(450, {});
+    // At most 2x the upper target in areas, each asked at most twice (the count retry), plus the merge.
+    expect(stand.count('cluster')).toBeLessThanOrEqual(2 * (2 * target[1] + 1));
+    expect(stand.count('cluster')).toBeLessThan(450 / 4);
   });
 });
