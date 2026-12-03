@@ -87,6 +87,39 @@ export function mergePublishedPlan(stored: RemediationPlan | null, published: Re
   return { ...published, previous: stored.id, items: [...items, ...carried] };
 }
 
+/**
+ * Merge a published plan into the store as a read-modify-write, so a change that lands between the read and the write is
+ * never overwritten with a merge built on the old plan. A plan already stored under the incoming id is merged through
+ * `update` (the store retries on a conflicting write). A new id is merged against the newest stored plan and inserted with
+ * `create`, which refuses if the id appeared meanwhile; the merge is then redone against it. If the store keeps failing,
+ * this throws and the plan is not merged, so the caller can publish again.
+ */
+async function mergePlanAtomically(plans: PlanStore, incoming: RemediationPlan, project: string): Promise<void> {
+  try {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const now = new Date().toISOString();
+      const updated = await plans.update(incoming.id, (current) => {
+        const merged = mergePublishedPlan({ ...current }, incoming, now);
+        for (const key of Object.keys(current)) delete (current as Record<string, unknown>)[key];
+        Object.assign(current, merged);
+        return true;
+      });
+      if (updated) return;
+      const merged = mergePublishedPlan(await plans.read('latest'), incoming, now);
+      if (await plans.create(merged)) return;
+      // create refused: the id exists. If it also does not read back, the stored plan does not parse; treat it as absent.
+      if ((await plans.read(incoming.id)) === null) {
+        process.stderr.write(`[warn] stored plan ${incoming.id} for ${project} does not parse; replacing it with the published plan\n`);
+        await plans.write(merged);
+        return;
+      }
+    }
+    throw new Error('plan store kept changing');
+  } catch (e) {
+    throw new Error(`snapshot for ${project} was stored but its plan ${incoming.id} was not merged (${e instanceof Error ? e.message : String(e)}); publish again to retry`, { cause: e });
+  }
+}
+
 export function centralRegistry(opts: CentralRegistryOptions): CentralRegistry {
   const { backend, llm } = opts;
   const workDir = opts.workDir ?? path.join(os.tmpdir(), 'specguard-server');
@@ -139,12 +172,7 @@ export function centralRegistry(opts: CentralRegistryOptions): CentralRegistry {
       const record = await backend.snapshots.put(snapshot, meta);
       // The project plan store is the default branch's: another branch's plan is kept in its snapshot, not merged here.
       if (snapshot.plans[0] && (!snapshot.branch || DEFAULT_BRANCHES.includes(snapshot.branch))) {
-        const plans = backend.plans(snapshot.project);
-        const incoming = snapshot.plans[0];
-        const stored = await plans.read(incoming.id);
-        const latestStored = stored ?? (await plans.read('latest'));
-        const merged = mergePublishedPlan(latestStored, incoming, new Date().toISOString());
-        await plans.write(merged);
+        await mergePlanAtomically(backend.plans(snapshot.project), snapshot.plans[0], snapshot.project);
       }
       await backend.snapshots.prune(snapshot.project, keep);
       return { project: record.project, snapshotId: record.id, ...(record.commit ? { commit: record.commit } : {}), ...(record.branch ? { branch: record.branch } : {}), ...(record.digest ? { digest: record.digest } : {}) };
