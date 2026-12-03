@@ -36,6 +36,7 @@ import {
   warmProjectConfigs,
   type WorkspaceRepo,
 } from './workspace-state.js';
+import { CLI_REFRESH_TIMEOUT_MS, createRefreshScheduler } from './refresh-control.js';
 import { cachedProjectConfig, configDirFor, configFileFor, describeProjectConfig } from './project-config.js';
 import { contractMappingsEnabled, readConfigFile } from './contract-mappings.js';
 
@@ -114,8 +115,24 @@ export class CoverageProvider implements vscode.TreeDataProvider<CoverageTreeIte
     void vscode.commands.executeCommand('setContext', 'specguard.hasWorkspaceManifest', Boolean(getWorkspaceManifestRoot()));
   }
 
+  /** One refresh at a time and a debounce for automatic callers, so file events cannot start a process storm. */
+  private readonly _scheduler = createRefreshScheduler(() => this.loadCoverage());
+  /** Set by a manual refresh: the next run re-resolves project configs even when they were resolved a moment ago. */
+  private _forceWarm = false;
+
+  /** Manual refresh: no debounce, but joins the single-flight (an extra run follows a running one). */
   refresh(): Promise<void> {
-    return this.loadCoverage();
+    this._forceWarm = true;
+    return this._scheduler.runNow();
+  }
+
+  /** Automatic refresh (file watchers, setting and hub changes): debounced, then single-flight. */
+  requestRefresh(): void {
+    this._scheduler.request();
+  }
+
+  dispose(): void {
+    this._scheduler.dispose();
   }
 
   getTreeItem(element: CoverageTreeItem): vscode.TreeItem {
@@ -492,7 +509,9 @@ export class CoverageProvider implements vscode.TreeDataProvider<CoverageTreeIte
   private async loadCoverage(): Promise<void> {
     const workspaceRoot = getActiveWorkspaceRoot();
     // Configured means its own config, or specs kept in an overlay repo (the CLI says which).
-    await warmProjectConfigs();
+    const force = this._forceWarm;
+    this._forceWarm = false;
+    await warmProjectConfigs({ force });
     if (!workspaceRoot || !cachedProjectConfig(workspaceRoot).configured) {
       this._apps = [];
       this._error = undefined;
@@ -549,7 +568,7 @@ export class CoverageProvider implements vscode.TreeDataProvider<CoverageTreeIte
 
 function runCli(cliPath: string, args: string[], cwd: string): Promise<string> {
   const chunks: string[] = [];
-  const handle = spawnCli(cliPath, args, cwd, (line) => chunks.push(line));
+  const handle = spawnCli(cliPath, args, cwd, (line) => chunks.push(line), {}, CLI_REFRESH_TIMEOUT_MS);
   return handle.promise.then((code) => {
     const text = chunks.join('\n').trim();
     if (code !== 0 && code !== 4) {

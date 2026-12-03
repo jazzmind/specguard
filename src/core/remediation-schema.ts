@@ -17,6 +17,8 @@
  */
 import { z } from 'zod/v4';
 
+import { FINDING_CLASSES } from './finding-taxonomy.js';
+
 export const SEVERITY_LEVELS = ['critical', 'high', 'moderate', 'low', 'info'] as const;
 export type PlanSeverity = (typeof SEVERITY_LEVELS)[number];
 
@@ -25,6 +27,23 @@ export const CHANGE_TYPES = ['code', 'spec', 'dependency', 'config'] as const;
 export const DETECTORS = ['advisory', 'semgrep', 'gitleaks', 'spec-review', 'plugin'] as const;
 export const ITEM_STATUSES = ['open', 'planned', 'in-progress', 'fixed', 'verified', 'wont-fix'] as const;
 export type ItemStatus = (typeof ITEM_STATUSES)[number];
+
+export const FindingCategorySchema = z.object({
+  class: z.enum(FINDING_CLASSES).describe('Weakness class.'),
+  cwe: z.array(z.string()).optional().describe('CWE ids, such as `CWE-89`.'),
+  owasp: z.array(z.string()).optional().describe('OWASP Top 10 ids, such as `A03:2021`.'),
+});
+
+export const TRIAGE_VERDICTS = ['true-positive', 'false-positive', 'uncertain'] as const;
+
+export const TriageSchema = z.looseObject({
+  verdict: z.enum(TRIAGE_VERDICTS),
+  fixable: z.boolean().describe('Whether a small, local code change would plausibly fix it.'),
+  confidence: z.number().min(0).max(1),
+  rationale: z.string(),
+  model: z.string().describe('The model that judged it.'),
+  at: z.string().describe('ISO 8601 timestamp.'),
+});
 
 export const FindingRefSchema = z.looseObject({
   id: z.string().describe('Stable id of the finding in its detector, such as an advisory id or a rule id plus location.'),
@@ -37,6 +56,31 @@ export const FindingRefSchema = z.looseObject({
   ecosystem: z.string().optional().describe('Package ecosystem, for a dependency finding.'),
   package: z.string().optional().describe('Package name, for a dependency finding.'),
   repo: z.string().optional().describe('Project directory relative to the config root. Empty or absent: the root.'),
+  category: FindingCategorySchema.optional().describe('Weakness class and CWE/OWASP ids. Metadata only: never part of the fingerprint.'),
+});
+
+export const FindingDeltaSchema = z.looseObject({
+  targetGone: z.boolean().describe('The target finding occurs at least once less after the fix than before it (multiset count by detector, rule, path and message).'),
+  newFindings: z.array(
+    z.looseObject({
+      detector: z.string(),
+      ruleId: z.string().optional(),
+      path: z.string().optional(),
+      category: FindingCategorySchema.optional(),
+    }),
+  ).describe('Findings the fix introduced, Semgrep and secrets included. Never carries a secret value.'),
+  detectorsRun: z.array(z.string()).describe('Detectors that actually ran on the patched tree. One that was missing or failed is absent, so its silence proves nothing.'),
+});
+
+export const FixEvidenceSchema = z.looseObject({
+  runId: z.string(),
+  branch: z.string(),
+  commit: z.string().optional(),
+  verdict: z.enum(['PRESERVED', 'CHANGED', 'INCONCLUSIVE']),
+  testsBefore: z.number().int().optional().describe('Tests in the baseline run.'),
+  testsAfter: z.number().int().optional().describe('Tests in the patched full run.'),
+  findingDelta: FindingDeltaSchema,
+  report: z.string().describe('Path of the remediation evidence JSON for the run.'),
 });
 
 export const StatusChangeSchema = z.looseObject({
@@ -44,6 +88,7 @@ export const StatusChangeSchema = z.looseObject({
   at: z.string().describe('ISO 8601 timestamp.'),
   by: z.string().optional(),
   note: z.string().optional(),
+  evidence: FixEvidenceSchema.optional().describe('Set on a `fixed` change made by `security fix`: why the fix can be trusted.'),
 });
 
 export const PlanItemSchema = z.looseObject({
@@ -64,6 +109,8 @@ export const PlanItemSchema = z.looseObject({
   }),
   status: z.enum(ITEM_STATUSES),
   statusHistory: z.array(StatusChangeSchema),
+  category: FindingCategorySchema.optional().describe('The highest-ranked class across the item\'s findings, with their CWE and OWASP ids. Never part of the fingerprint.'),
+  triage: TriageSchema.optional().describe('A model\'s first-pass judgement of a code finding. Advisory only: it never dismisses an item.'),
   externalRef: z.string().optional().describe('Id of this item in an external tracker.'),
   fingerprint: z.string().describe('Hash of the finding; equal fingerprints across scans are the same item.'),
 });
@@ -79,6 +126,8 @@ export const RemediationPlanSchema = z.looseObject({
 
 export type PlanItem = z.infer<typeof PlanItemSchema>;
 export type RemediationPlan = z.infer<typeof RemediationPlanSchema>;
+export type FixEvidence = z.infer<typeof FixEvidenceSchema>;
+export type FindingDelta = z.infer<typeof FindingDeltaSchema>;
 export type FindingRef = z.infer<typeof FindingRefSchema>;
 
 /**
@@ -113,4 +162,24 @@ export function remediationPlanJsonSchema(): Record<string, unknown> {
     $id: 'https://specguard.dev/schemas/remediation-plan.v1.json',
     title: 'SpecGuard RemediationPlan v1',
   };
+}
+
+/**
+ * Secrets are never auto-fixed, whichever detector found them: the item is a secret, its class (or any of its findings') is
+ * `secrets` (a Semgrep hardcoded-credential rule included), or a finding came from gitleaks.
+ */
+export function isSecretsItem(item: PlanItem): boolean {
+  if (item.type === 'secret' || item.category?.class === 'secrets') return true;
+  return item.findings.some((f) => f.category?.class === 'secrets' || (f as { detector?: string }).detector === 'gitleaks');
+}
+
+/** Files (as plan paths) that hold a gitleaks finding: no code fix may touch them. */
+export function secretFiles(plan: Pick<RemediationPlan, 'items'>): Set<string> {
+  const out = new Set<string>();
+  for (const i of plan.items) {
+    for (const f of i.findings) {
+      if (f.file && ((f as { detector?: string }).detector === 'gitleaks' || i.type === 'secret')) out.add(f.file);
+    }
+  }
+  return out;
 }

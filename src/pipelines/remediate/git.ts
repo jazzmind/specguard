@@ -12,7 +12,35 @@ import path from 'node:path';
 
 import type { Exec, ExecResult } from './types.js';
 
-export const realGit: Exec = (args, cwd) => spawn('git', args, cwd);
+/**
+ * Repository-controlled code and settings remediation never honours: hooks and the fsmonitor program, commit signing
+ * (a configured signing program), the LFS smudge/process filters (a program run on checkout), and `file:` submodule or
+ * clone transports other than the user's own (`protocol.file.allow=user`).
+ */
+export const GIT_SAFE_CONFIG = [
+  '-c', 'core.hooksPath=/dev/null',
+  '-c', 'core.fsmonitor=false',
+  '-c', 'commit.gpgSign=false',
+  '-c', 'filter.lfs.smudge=',
+  '-c', 'filter.lfs.process=',
+  '-c', 'filter.lfs.required=false',
+  '-c', 'protocol.file.allow=user',
+];
+
+/**
+ * Also blanked for every local command: an ssh program and a credential helper named by the repository's own git config.
+ * Not applied to the commands that talk to a remote (`push`, `fetch`, `ls-remote`, `clone`): those need the operator's
+ * own ssh and credential helper, and git cannot tell the repository's setting from the operator's global one.
+ */
+export const GIT_LOCAL_ONLY_CONFIG = ['-c', 'core.sshCommand=', '-c', 'credential.helper='];
+const GIT_NETWORK = new Set(['push', 'fetch', 'ls-remote', 'clone', 'pull']);
+
+/** The arguments to put before a git subcommand: the safe set, plus the local-only blanks unless it uses the network. */
+export function gitSafeArgs(sub: string | undefined): string[] {
+  return [...GIT_SAFE_CONFIG, ...(sub && GIT_NETWORK.has(sub) ? [] : GIT_LOCAL_ONLY_CONFIG)];
+}
+
+export const realGit: Exec = (args, cwd) => spawn('git', [...gitSafeArgs(args[0]), ...args], cwd);
 export const realGh: Exec = (args, cwd) => spawn('gh', args, cwd);
 
 function spawn(bin: string, args: string[], cwd: string): ExecResult {
@@ -47,7 +75,15 @@ export function currentBranch(git: Exec, dir: string): string | undefined {
 }
 
 /** Paths remediate itself writes into the user's tree; they never make the tree "dirty". */
-const OWN_PATHS = ['.specguard/remediate.lock', '.specguard/remediation/', '.specguard/runs/'];
+export const OWN_PATHS = [
+  '.specguard/remediate.lock',
+  '.specguard/remediation/',
+  '.specguard/runs/',
+  // Written by `security scan/triage/fix` before remediate checks the tree (plan status moves to in-progress first).
+  '.specguard/security/',
+  '.specguard/evidence/',
+  '.specguard/llm-usage.json',
+];
 
 /** Porcelain entries that count as uncommitted changes (ignoring remediate's own files). */
 export function dirtyEntries(git: Exec, dir: string): string[] {

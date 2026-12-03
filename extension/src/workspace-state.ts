@@ -1,4 +1,5 @@
 import { refreshTeamStatus, resolveTeam, teamProjectUrl, teamStatus } from './team-status.js';
+import { createWarmer, mapLimit, WARM_CONCURRENCY } from './refresh-control.js';
 import { settingsLayers } from './settings.js';
 import { repositoryContent } from './repository-content.js';
 /**
@@ -13,7 +14,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { parse as parseJsonc } from 'jsonc-parser';
 import { inventorySpecs, specCountLabel, type SpecInventory } from './spec-inventory.js';
-import { cachedProjectConfig, configDirFor, configFileFor, detectProjectConfig } from './project-config.js';
+import { cachedProjectConfig, configDirFor, configFileFor, detectProjectConfig, overlayRegistryPath } from './project-config.js';
 
 const STATE_KEY = 'specguard.activeWorkspaceRoot';
 
@@ -86,22 +87,45 @@ function hasSpecGuardConfig(root: string): boolean {
   return cachedProjectConfig(root).configured;
 }
 
-/**
- * Resolve every open folder and every repo of the workspace manifest, so the synchronous readers (`hasSpecGuardConfig`,
- * `loadWorkspaceManifest`) see overlay-covered folders as configured. A folder with its own config costs no CLI call.
- */
 /** A repo's team server address and its project page, read from settings on every call. */
 export function teamLinks(root: string): { teamUrl?: string; teamProjectUrl?: string } {
   const team = resolveTeam(configDirFor(root), getWorkspaceManifestRoot(), settingsLayers(root).effective.server);
   return team ? { teamUrl: team.url, teamProjectUrl: teamProjectUrl(team) } : {};
 }
 
-export async function warmProjectConfigs(): Promise<void> {
+/**
+ * What the answer for a folder depends on: its own `.specguard/` config files, the overlay registry, the two
+ * environment overrides and the config file the last resolve found (an overlay's, for an overlay-covered folder).
+ */
+function configSignature(folder: string): string {
+  const mtime = (file: string | undefined): string => {
+    if (!file) return '-';
+    try { return String(fs.statSync(file).mtimeMs); } catch { return '-'; }
+  };
+  const cached = cachedProjectConfig(folder);
+  return [
+    mtime(path.join(folder, '.specguard', 'config.json')),
+    mtime(path.join(folder, '.specguard', 'workspace.json')),
+    mtime(overlayRegistryPath()),
+    process.env.SPECGUARD_OVERLAY ?? '',
+    process.env.SPECGUARD_CONFIG ?? '',
+    cached.via === 'repo' ? '-' : mtime(cached.configFile),
+  ].join('|');
+}
+
+const warmer = createWarmer({ resolve: (f) => detectProjectConfig(f), signature: configSignature });
+
+/**
+ * Resolve every open folder and every repo of the workspace manifest, so the synchronous readers see overlay-covered
+ * folders as configured. At most `WARM_CONCURRENCY` CLI calls at once; a folder resolved recently is skipped unless
+ * something its answer depends on changed, or `force` (a manual refresh) is set.
+ */
+export async function warmProjectConfigs(opts: { force?: boolean } = {}): Promise<void> {
   const folders = new Set<string>((vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath));
   for (const repo of loadWorkspaceManifest()?.repos ?? []) folders.add(repo.absPath);
-  await Promise.all([...folders].map((f) => detectProjectConfig(f)));
-  await Promise.all([...folders].map(f => refreshTeamStatus(f, configDirFor(f), getWorkspaceManifestRoot(), settingsLayers(f).effective.server)));
-
+  const list = [...folders];
+  await warmer.warm(list, opts);
+  await mapLimit(list, WARM_CONCURRENCY, (f) => refreshTeamStatus(f, configDirFor(f), getWorkspaceManifestRoot(), settingsLayers(f).effective.server));
 }
 
 // ---------------------------------------------------------------------------
