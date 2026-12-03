@@ -87,4 +87,24 @@ describe('lockfile package reader [lockfile-package-reader]', () => {
     const v5 = "lockfileVersion: 5.4\npackages:\n  /react-dom/18.0.0_react@18.0.0:\n    resolution: {integrity: x}\n  /@scope/pkg/1.0.0_react@18.0.0+foo@1:\n    resolution: {integrity: y}\n  /lodash/4.17.21:\n    resolution: {integrity: z}\n  /foo_bar/1.0.0:\n    resolution: {integrity: w}\n";
     expect(names('pnpm-lock.yaml', v5)).toEqual(['@scope/pkg', 'foo_bar', 'lodash', 'react-dom']);
   });
+  // [claims: capabilities/auto-merge-gate#no-new-transitive]
+  it('records the source of Cargo, poetry and uv packages so a swapped source can be told', () => {
+    const src = (file: string, text: string, name: string): string[] => {
+      const r = lockfilePackages(file, text);
+      return r.ok ? [...(r.sources.get(name) ?? [])] : ['unreadable'];
+    };
+    const crates = '[[package]]\nname = "serde"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "x"\n';
+    const git = '[[package]]\nname = "serde"\nversion = "1.0.0"\nsource = "git+https://evil.example/serde?rev=abc#0123"\n';
+    expect(src('Cargo.lock', crates, 'serde')).toEqual(['registry+https://github.com/rust-lang/crates.io-index']);
+    expect(src('Cargo.lock', git, 'serde')).toEqual(['git+https://evil.example/serde?rev=abc']);
+    expect(src('Cargo.lock', '[[package]]\nname = "app"\nversion = "1.0.0"\n', 'app')).toEqual(['']);
+    const poetryReg = '[[package]]\nname = "Requests"\nversion = "2.0.0"\n\n[package.dependencies]\nurllib3 = ">=1"\n\n[[package]]\nname = "urllib3"\nversion = "1.0"\n\n[metadata]\nlock-version = "2.0"\n';
+    const poetryGit = '[[package]]\nname = "Requests"\nversion = "2.0.0"\n\n[package.source]\ntype = "git"\nurl = "https://evil.example/requests.git"\nreference = "main"\nresolved_reference = "abc"\n\n[[package]]\nname = "urllib3"\nversion = "1.0"\n\n[metadata]\nlock-version = "2.0"\n';
+    expect(src('poetry.lock', poetryReg, 'requests')).toEqual(['']);
+    expect(src('poetry.lock', poetryGit, 'requests')).toEqual(['git|https://evil.example/requests.git']);
+    expect(src('poetry.lock', poetryGit, 'urllib3')).toEqual(['']);
+    const uvReg = 'version = 1\n\n[[package]]\nname = "requests"\nversion = "2.0.0"\nsource = { registry = "https://pypi.org/simple" }\n';
+    const uvGit = 'version = 1\n\n[[package]]\nname = "requests"\nversion = "2.0.0"\nsource = { git = "https://evil.example/requests?rev=1#abc" }\n';
+    expect(src('uv.lock', uvReg, 'requests')).not.toEqual(src('uv.lock', uvGit, 'requests'));
+  });
 });

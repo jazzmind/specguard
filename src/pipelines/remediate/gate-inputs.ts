@@ -86,6 +86,11 @@ export interface BaseFacts {
   startedFrom?: string;
   /** `remediate.autoMerge.trustRung` in the base commit's `.specguard/config.json`; `none` when it sets none, nothing when the file cannot be read. */
   trustRung?: string;
+  /**
+   * `remediate.autoMerge` as the base commit commits it, and nothing else. A missing block, a missing or unparseable
+   * config, or a field of the wrong type reads as disabled.
+   */
+  autoMerge: { enabled: boolean; denyPackages?: string[]; allowMinor?: boolean };
   history?: HistoryEntry[];
 }
 
@@ -98,20 +103,31 @@ export interface BaseFacts {
  * A `method: pr` approval is the trustworthy kind, because the pull request review is what puts it on the base branch.
  */
 export function baseFactsFrom(git: Exec, gitTop: string, wtDir: string, relRoot: string, config: SpecGuardConfig, base: string, commit: string): BaseFacts | undefined {
+  if (!base || base.startsWith('-') || git(['check-ref-format', '--branch', base], gitTop).status !== 0) return undefined;
   const resolved = git(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}^{commit}`], gitTop);
   const baseCommit = resolved.stdout.trim();
   if (resolved.status !== 0 || !/^[0-9a-f]{40,64}$/.test(baseCommit)) return undefined;
+  // The remote-tracking ref may be stale: the branch on origin must be at the same commit. No fetch is done here.
+  const remote = git(['ls-remote', 'origin', `refs/heads/${base}`], gitTop);
+  if (remote.status !== 0 || remote.stdout.trim().split(/\s+/)[0] !== baseCommit) return undefined;
   const parent = git(['rev-parse', '--verify', '--quiet', `${commit}^`], wtDir);
-  const facts: BaseFacts = { baseCommit, startedFrom: parent.status === 0 ? parent.stdout.trim() : undefined };
+  const facts: BaseFacts = { baseCommit, startedFrom: parent.status === 0 ? parent.stdout.trim() : undefined, autoMerge: { enabled: false } };
 
   const posix = (p: string): string => p.split(path.sep).join('/');
   const cfgText = git(['show', `${baseCommit}:${posix(path.join(relRoot, '.specguard', 'config.json'))}`], gitTop);
   if (cfgText.status === 0) {
     try {
-      const rung = (JSON.parse(cfgText.stdout) as { remediate?: { autoMerge?: { trustRung?: unknown } } } | null)?.remediate?.autoMerge?.trustRung;
+      const block = (JSON.parse(cfgText.stdout) as { remediate?: { autoMerge?: Record<string, unknown> } } | null)?.remediate?.autoMerge;
+      const rung = block?.trustRung;
       facts.trustRung = typeof rung === 'string' ? rung : 'none';
+      const deny = block?.denyPackages;
+      const denyOk = deny === undefined || (Array.isArray(deny) && deny.every((d) => typeof d === 'string'));
+      const minorOk = block?.allowMinor === undefined || typeof block.allowMinor === 'boolean';
+      if (block && typeof block === 'object' && denyOk && minorOk) {
+        facts.autoMerge = { enabled: block.enabled === true, denyPackages: deny as string[] | undefined, allowMinor: block.allowMinor as boolean | undefined };
+      }
     } catch {
-      /* unreadable: no rung supplied, so the gate refuses */
+      /* unreadable: no rung supplied and auto-merge reads as disabled, so the gate refuses */
     }
   }
 

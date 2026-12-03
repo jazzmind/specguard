@@ -515,10 +515,10 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
       const changedPaths = rep.changedFiles.map((f) => f.path);
       const selectedIds = new Set(selection.ids);
       // Approvals, the trust rung and the lockfile baseline come from the base branch's commit, never from the invoking working tree.
-      const baseFacts = baseFactsFrom(deps.git, c.gitTop, wt.dir, c.relRoot, c.config, shipped.base ?? cfg.baseBranch ?? 'main', shipped.commit);
+      const baseFacts = baseFactsFrom(deps.git, c.gitTop, wt.dir, c.relRoot, c.config, shipped.base ?? '', shipped.commit);
       const intentApproved = await intentApprovedFromRepo({ ...c.config, rootDir: root }, c.baseline.tests.filter((t) => selectedIds.has(testId(t))), baseFacts?.history);
       const decision = autoMergeDecision({
-        configEnabled: cfg.autoMerge?.enabled === true,
+        configEnabled: baseFacts?.autoMerge.enabled === true,
         flag: opts.autoMerge === true,
         changeType: item.changeType,
         changedFiles: changedPaths,
@@ -531,8 +531,8 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
         lockfiles: baseFacts ? lockfilesFromDiff(deps.git, wt.dir, baseFacts.baseCommit, shipped.commit, changedPaths) : undefined,
         manifests: baseFacts ? manifestsFromDiff(deps.git, wt.dir, baseFacts.baseCommit, shipped.commit, changedPaths) : undefined,
         trustRung: baseFacts?.trustRung,
-        denyPackages: cfg.autoMerge?.denyPackages,
-        allowMinor: cfg.autoMerge?.allowMinor,
+        denyPackages: baseFacts?.autoMerge.denyPackages,
+        allowMinor: baseFacts?.autoMerge.allowMinor,
         verdict: out.verdict.verdict,
         verdictReasons: out.verdict.reasons.map((r) => `${r.kind}: ${r.detail}`),
         selectedTests: rep.selectedTests.total,
@@ -542,7 +542,7 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
       });
       rep.autoMerge = { eligible: decision.eligible, armed: false, reasons: decision.failed };
       if (decision.eligible) {
-        const armed = armAutoMerge(deps.gh, wt.dir, shipped.prUrl, shipped.base ?? cfg.baseBranch ?? 'main');
+        const armed = armAutoMerge(deps.gh, wt.dir, shipped.prUrl, shipped.base ?? '');
         rep.autoMerge.armed = armed.armed;
         if (!armed.armed && armed.reason) rep.autoMerge.reasons.push(armed.reason);
       }

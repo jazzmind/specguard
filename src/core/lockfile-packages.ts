@@ -140,15 +140,31 @@ function yarnLock(file: string, text: string): LockfileResult {
 
 const pythonName = (n: string): string => n.toLowerCase().replace(/[-_.]+/g, '-');
 
-/** `[[package]]` tables with a `name`: poetry.lock, uv.lock and Cargo.lock. */
+/**
+ * `[[package]]` tables with a `name`: poetry.lock, uv.lock and Cargo.lock. The source is Cargo's and uv's `source =`
+ * line, or poetry's `[package.source]` table (`type` and `url`); no source is the empty string.
+ */
 function tomlLock(file: string, text: string, normalize: (n: string) => string): LockfileResult {
   const out = new Set<string>();
+  const sources = new Map<string, Set<string>>();
   let open = false;
   let named = false;
+  let name: string | undefined;
+  let source: string | undefined;
+  let sub: '' | 'source' | 'other' = '';
+  let poetry: { type?: string; url?: string } = {};
+  const commit = (): void => {
+    if (name !== undefined) addSource(sources, name, sourceKey(source ?? (poetry.url !== undefined || poetry.type !== undefined ? `${poetry.type ?? ''}|${poetry.url ?? ''}` : '')));
+    name = undefined;
+    source = undefined;
+    poetry = {};
+    sub = '';
+  };
   for (const line of text.split(/\r?\n/)) {
     if (line.trim() === '' || line.startsWith('#') || /^\s/.test(line) || /^[\]})]/.test(line)) continue;
     if (line.trim() === '[[package]]') {
       if (open && !named) return unreadable(file, 'a [[package]] table has no name');
+      commit();
       open = true;
       named = false;
       continue;
@@ -156,17 +172,31 @@ function tomlLock(file: string, text: string, normalize: (n: string) => string):
     if (line.startsWith('[')) {
       if (open && !named) return unreadable(file, 'a [[package]] table has no name');
       open = false;
+      const h = line.trim();
+      if (h === '[package.source]') sub = 'source';
+      else if (/^\[\[?package\./.test(h)) sub = 'other';
+      else commit();
       continue;
     }
     if (!/^[\w."'-]+\s*=/.test(line)) return unreadable(file, `not TOML: ${line.slice(0, 40)}`);
+    if (sub === 'source') {
+      const kv = /^(type|url)\s*=\s*"([^"]*)"/.exec(line);
+      if (kv) poetry[kv[1] as 'type' | 'url'] = kv[2];
+      continue;
+    }
     const m = open && !named ? /^name\s*=\s*"([^"]+)"/.exec(line) : null;
     if (m) {
-      out.add(normalize(m[1]!));
+      name = normalize(m[1]!);
+      out.add(name);
       named = true;
+      continue;
     }
+    const src = open && named ? /^source\s*=\s*(.+?)\s*$/.exec(line) : null;
+    if (src) source = src[1]!.replace(/^"|"$/g, '');
   }
   if (open && !named) return unreadable(file, 'a [[package]] table has no name');
-  return found(out);
+  commit();
+  return found(out, sources);
 }
 
 function goSum(file: string, text: string): LockfileResult {

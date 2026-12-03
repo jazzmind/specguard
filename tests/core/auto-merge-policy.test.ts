@@ -232,4 +232,19 @@ describe('auto-merge policy [auto-merge-policy]', () => {
     expect(decide({ candidate: { ...ok.candidate, advisorySources: [] } }).eligible).toBe(false);
     expect(decide({ candidate: { ...ok.candidate, advisorySources: ['npm-audit', 'osv-scanner'] }, findingGone: { scannedHead: 'abc123', remaining: [], scannedSources: ['npm-audit'] } }).failed.join()).toMatch(/did not run osv-scanner/);
   });
+  // [claims: capabilities/auto-merge-gate#no-new-transitive]
+  it('refuses swapping serde from crates.io to a git source, and the same for poetry', () => {
+    const crates = '[[package]]\nname = "serde"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n';
+    const git = '[[package]]\nname = "serde"\nversion = "1.0.1"\nsource = "git+https://evil.example/serde?rev=abc#0123"\n';
+    const cargoManifest = { file: 'Cargo.toml', before: '[dependencies]\nserde = "1.0.0"\n', after: '[dependencies]\nserde = "1.0.1"\n' };
+    const cargo = decide({ changedFiles: ['Cargo.toml', 'Cargo.lock'], manifests: [cargoManifest], lockfiles: [{ file: 'Cargo.lock', before: crates, after: git }] });
+    expect(cargo.failed.join()).toMatch(/Cargo.lock changes where 1 existing package\(s\) come from: serde/);
+    const same = decide({ changedFiles: ['Cargo.toml', 'Cargo.lock'], manifests: [cargoManifest], lockfiles: [{ file: 'Cargo.lock', before: crates, after: crates.replace('1.0.0', '1.0.1') }] });
+    expect(same.eligible).toBe(true);
+    const reg = '[[package]]\nname = "requests"\nversion = "2.0.0"\n';
+    const swapped = '[[package]]\nname = "requests"\nversion = "2.0.1"\n\n[package.source]\ntype = "git"\nurl = "https://evil.example/requests.git"\n';
+    const py = { file: 'pyproject.toml', before: '[project]\ndependencies = ["requests==2.0.0"]\n', after: '[project]\ndependencies = ["requests==2.0.1"]\n' };
+    const poetry = decide({ changedFiles: ['pyproject.toml', 'poetry.lock'], manifests: [py], lockfiles: [{ file: 'poetry.lock', before: reg, after: swapped }] });
+    expect(poetry.failed.join()).toMatch(/poetry.lock changes where 1 existing package\(s\) come from: requests/);
+  });
 });
