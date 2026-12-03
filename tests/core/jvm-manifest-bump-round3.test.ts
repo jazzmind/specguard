@@ -42,7 +42,7 @@ describe('nested block comments are refused', () => {
   it('kts nested comment next to a live dependency is refused', () => {
     const r = classifyJvmManifest('build.gradle.kts', ktsLive('1.0.0'), ktsLive('1.0.1'));
     expect(worstJvmBump([r]).bump).toBe('unknown');
-    expect(r.refusals[0]!.reason).toMatch(/block comment contains another/);
+    expect(r.refusals[0]!.reason).toMatch(/nested block comment/);
   });
   // [claims: capabilities/jvm-manifest-bumps#gradle-comments-ignored]
   it('groovy nested /* is refused too', () => {
@@ -95,6 +95,40 @@ describe('refusal text is capped everywhere', () => {
     const lock = (d: string): string => 'g:a:1.0.0=c\n' + d;
     const jvmManifests = [{ file: 'gradle.lockfile', before: lock(''), after: lock('A'.repeat(500_000) + ':b:1.0=c\n') }];
     const d = autoMergeDecision({ ...base, changedFiles: ['gradle.lockfile'], jvmManifests });
+    expect(d.eligible).toBe(false);
+    expect(Math.max(...d.failed.map((x) => x.length))).toBeLessThan(LIMIT * 2);
+  });
+});
+
+describe('string templates and triple quotes cannot hide a comment', () => {
+  const file = (v: string): string => `dependencies {\n  implementation("g:a:1.0.0")\n}\nval s = "\${'"'}" // implementation("g:a:${v}")\n`;
+  // [claims: capabilities/jvm-manifest-bumps#gradle-comments-ignored]
+  it.each(['build.gradle', 'build.gradle.kts'])('a quote inside a template is refused in %s', (name) => {
+    const r = classifyJvmManifest(name, file('1.0.0'), file('1.0.1'));
+    expect(r.changes).toEqual([]);
+    expect(worstJvmBump([r]).bump).toBe('unknown');
+  });
+  // [claims: capabilities/jvm-manifest-bumps#gradle-comments-ignored]
+  it('a triple-quoted string is refused', () => {
+    const t = (v: string): string => `def s = """x"""\ndependencies {\n  implementation "g:a:${v}"\n}\n`;
+    expect(worstJvmBump([classifyJvmManifest('build.gradle', t('1.0.0'), t('1.0.1'))]).bump).toBe('unknown');
+  });
+  // [claims: capabilities/jvm-manifest-bumps#gradle-comments-ignored]
+  it('a plain "${version}" template still works', () => {
+    const t = (v: string): string => `def version = "${v}"\ndependencies {\n  implementation "g:a:\${version}"\n}\n`;
+    expect(worstJvmBump([classifyJvmManifest('build.gradle', t('1.0.0'), t('1.0.1'))]).bump).toBe('patch');
+  });
+});
+
+describe('the gate caps long package names', () => {
+  const pom = (d: string): string => `<project><dependencies>${d}</dependencies></project>`;
+  const dep = (v: string): string => `<dependency><groupId>${'G'.repeat(500_000)}</groupId><artifactId>a</artifactId><version>${v}</version></dependency>`;
+  // [claims: capabilities/jvm-manifest-bumps#refusal-quote-capped]
+  it.each([['patch', '1.0.0', '1.0.1'], ['minor', '0.1.0', '0.2.0'], ['major', '1.0.0', '2.0.0'], ['added', '', '1.0.0']])('%s', (_k, from, to) => {
+    const jvmManifests = [{ file: 'pom.xml', before: pom(from ? dep(from) : ''), after: pom(dep(to)) }];
+    const r = classifyJvmManifest('pom.xml', jvmManifests[0]!.before, jvmManifests[0]!.after);
+    expect(r.changes.every((c) => c.package.length < 200)).toBe(true);
+    const d = autoMergeDecision({ ...base, changedFiles: ['pom.xml'], jvmManifests, denyPackages: ['G'.repeat(500_000) + ':a'] });
     expect(d.eligible).toBe(false);
     expect(Math.max(...d.failed.map((x) => x.length))).toBeLessThan(LIMIT * 2);
   });

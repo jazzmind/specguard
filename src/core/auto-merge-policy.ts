@@ -10,7 +10,7 @@ import path from 'node:path';
 
 import type { Verdict } from './behavior-verdict.js';
 import { lockfilePackages } from './lockfile-packages.js';
-import { classifyJvmManifest, isJvmManifestFile, worstJvmBump, type JvmResult } from './jvm-manifest-bump.js';
+import { classifyJvmManifest, isJvmManifestFile, quote, worstJvmBump, type JvmResult } from './jvm-manifest-bump.js';
 
 /** Files a dependency fix may change and still be auto-merged: manifests and lockfiles, nothing else. */
 const MANIFESTS = new Set([
@@ -248,8 +248,8 @@ export function autoMergeDecision(i: AutoMergeInput): AutoMergeDecision {
     if (major === undefined || major < 1) no(`a minor bump to ${toVersion} is not auto-merged below version 1.0 (0.x minors may break)`);
   }
   for (const ch of jvmResults.flatMap((r) => r.changes)) {
-    if (ch.bump === 'minor' && (majorOf(ch.to) ?? 0) < 1) no(`a minor bump of ${ch.package} to ${ch.to} is not auto-merged below version 1.0 (0.x minors may break)`);
-    if (ch.package !== pkg && (i.denyPackages ?? []).includes(ch.package)) no(`${ch.package} is on remediate.autoMerge.denyPackages`);
+    if (ch.bump === 'minor' && (majorOf(ch.to) ?? 0) < 1) no(`a minor bump of ${quote(ch.package)} to ${quote(ch.to)} is not auto-merged below version 1.0 (0.x minors may break)`);
+    if (ch.package !== pkg && (i.denyPackages ?? []).includes(ch.package)) no(`${quote(ch.package)} is on remediate.autoMerge.denyPackages`);
   }
   if ((i.denyPackages ?? []).includes(pkg)) no(`${pkg} is on remediate.autoMerge.denyPackages`);
 

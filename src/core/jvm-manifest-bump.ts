@@ -79,7 +79,7 @@ const MAX_QUOTE = 120;
 const MAX_REASON = 600;
 
 /** At most `MAX_QUOTE` characters of manifest text, then `…` and how many were left out. */
-const quote = (text: string): string => (text.length <= MAX_QUOTE ? text : `${text.slice(0, MAX_QUOTE)}… (${text.length - MAX_QUOTE} more characters)`);
+export const quote = (text: string): string => (text.length <= MAX_QUOTE ? text : `${text.slice(0, MAX_QUOTE)}… (${text.length - MAX_QUOTE} more characters)`);
 
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -150,6 +150,7 @@ class Collector {
     if (from === undefined || to === undefined) return this.refuse(`its version was ${from === undefined ? 'added' : 'removed'}`, pkg);
     for (const v of [from, to]) if (isRange(v)) return this.refuse(`it uses the version range or dynamic version ${quote(v)}`, pkg);
     if (from === to) return;
+    if (pkg.length > MAX_QUOTE) return this.refuse(`a package name longer than ${MAX_QUOTE} characters is not read`, pkg);
     const c = compareVersions(from, to);
     if ('refusal' in c) this.refuse(c.refusal, pkg);
     else {
@@ -424,7 +425,21 @@ function blankComments(src: string, kotlin: boolean): { text: string; nested: bo
   while (i < src.length) {
     const ch = src[i]!;
     if (ch === '"' || ch === "'") {
-      for (i += 1; i < src.length && src[i] !== ch && src[i] !== '\n'; i += 1) if (src[i] === '\\' && src[i + 1] !== '\n') i += 1;
+      if (src.startsWith(ch.repeat(3), i)) nested = true; // a triple-quoted string can span lines, so it is not read
+      for (i += 1; i < src.length && src[i] !== ch && src[i] !== '\n'; i += 1) {
+        if (src[i] === '\\' && src[i + 1] !== '\n') i += 1;
+        else if (src[i] === '$' && src[i + 1] === '{') {
+          // A `${...}` template may hold quotes of its own; one that does is ambiguous.
+          const nl = src.indexOf('\n', i);
+          const stop = nl === -1 ? src.length : nl;
+          let end = i + 2;
+          while (end < stop && src[end] !== '}') end += 1;
+          if (end < stop) {
+            if (/["'{]/.test(src.slice(i + 2, end))) nested = true;
+            else i = end;
+          }
+        }
+      }
       if (src[i] === ch) i += 1;
     } else if (ch === '/' && src[i + 1] === '/') {
       const nl = src.indexOf('\n', i);
@@ -482,7 +497,7 @@ function readGradle(raw: string, kotlin: boolean): Gradle {
 function classifyGradle(before: string, after: string, c: Collector, kotlin: boolean): void {
   const a = readGradle(before, kotlin);
   const b = readGradle(after, kotlin);
-  if (a.nestedComment || b.nestedComment) return c.refuse('a block comment contains another /*, which Groovy and Kotlin read differently, so the parser does not guess what is commented out');
+  if (a.nestedComment || b.nestedComment) return c.refuse('the file has a nested block comment, a triple-quoted string, or a quote inside a string template, which Groovy and Kotlin read differently, so the parser does not guess what is commented out');
 
   const resolver = (g: Gradle, pkg: string, touched: string[] = []) => (value: string): string | undefined => {
     let bad = false;
