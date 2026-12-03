@@ -1,0 +1,1636 @@
+{
+  "config/minimal": {
+    "ok": true,
+    "value": {
+      "apps": [
+        {
+          "name": "app",
+          "repo": ".",
+          "specDir": "specs",
+          "sources": {
+            "routes": [
+              "src/**/*.ts"
+            ],
+            "tests": [
+              "tests/**/*.test.ts"
+            ]
+          },
+          "framework": "vitest",
+          "testOutput": "tests/"
+        }
+      ],
+      "llm": {
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-6",
+        "apiKeyEnv": "ANTHROPIC_API_KEY"
+      }
+    }
+  },
+  "config/full": {
+    "ok": true,
+    "value": {
+      "granularity": {
+        "target": [
+          3,
+          9
+        ],
+        "maxCapabilities": 12,
+        "extra": 1
+      },
+      "history": {
+        "failOnIntentGap": true
+      },
+      "contractMappings": {
+        "file": "a.md",
+        "providers": [
+          "x"
+        ],
+        "baseRepos": {
+          "a": "b"
+        },
+        "providerRepos": [
+          "r"
+        ]
+      },
+      "server": {
+        "url": "http://x",
+        "project": "p",
+        "mode": "auto",
+        "timeoutMs": 100
+      },
+      "plugins": [
+        {
+          "name": "b",
+          "package": "pkg"
+        }
+      ],
+      "disabledPlugins": [
+        "a"
+      ],
+      "proof": {
+        "requiredLayers": [
+          "unit"
+        ],
+        "enforceLayers": "warn",
+        "requireApproval": true,
+        "minDiffCoverage": 80,
+        "custom": 1
+      },
+      "testStrength": {
+        "conditional": [
+          "^a+$"
+        ],
+        "assertHelpers": [
+          "x"
+        ],
+        "snapshotIsWeak": true
+      },
+      "testability": {
+        "rules": {
+          "T-COMPOUND": "off"
+        },
+        "allow": [
+          "a"
+        ],
+        "maxClauses": 3,
+        "waive": {
+          "a#b": [
+            "T-LONG"
+          ]
+        }
+      },
+      "coverage": {
+        "pathPrefixes": [
+          "src"
+        ],
+        "sourceRoots": [
+          "src"
+        ]
+      },
+      "mutation": {
+        "minScore": 50,
+        "attribution": "full",
+        "command": "x"
+      },
+      "proofStore": {
+        "notesRef": "refs/notes/specguard",
+        "remote": "origin",
+        "maxWalk": 500,
+        "verify": "off",
+        "autoFetch": "session",
+        "pruneDays": 90
+      },
+      "change": {
+        "redAcceptsErrors": "added-only",
+        "requireChangeRecord": true
+      },
+      "enforce": {
+        "default": "observe"
+      },
+      "hooks": {
+        "onError": "allow",
+        "bashGuard": false
+      },
+      "approvals": {
+        "ci": {
+          "requireReview": "enforce",
+          "allowSelf": false
+        }
+      },
+      "unrequested": {
+        "severity": "error"
+      },
+      "ci": {
+        "capabilityCoverage": true
+      },
+      "featureState": {
+        "catalog": "c",
+        "reporters": [
+          {
+            "path": "p"
+          }
+        ],
+        "channelByType": {
+          "a": "b"
+        },
+        "catalogFormat": "list",
+        "agentTools": {
+          "repo": "r"
+        }
+      },
+      "auth": {
+        "profiles": [
+          {
+            "name": "a",
+            "loginUrl": "/l",
+            "usernameEnvVar": "U",
+            "passwordEnvVar": "P",
+            "headers": {
+              "a": "B"
+            }
+          },
+          {
+            "name": "b",
+            "strategy": "token",
+            "tokenEnvVar": "T"
+          },
+          {
+            "name": "c",
+            "strategy": "storageState"
+          }
+        ]
+      },
+      "validate": {
+        "headless": true,
+        "maxRounds": 3,
+        "guardrails": {
+          "deny": [
+            "x"
+          ]
+        },
+        "redaction": {
+          "builtin": true
+        }
+      },
+      "paths": {
+        "specsRoot": "specs",
+        "docsOut": "docs"
+      },
+      "apps": [
+        {
+          "name": "app",
+          "repo": ".",
+          "language": "typescript",
+          "specDir": "specs",
+          "sources": {
+            "routes": [
+              "r"
+            ],
+            "extra": [
+              "x"
+            ]
+          },
+          "framework": "vitest",
+          "testOutput": "tests/",
+          "security": {
+            "enabled": true,
+            "x": 1
+          },
+          "docs": "docs",
+          "exclude": [
+            "a"
+          ],
+          "collapse": [
+            "b"
+          ],
+          "test": {
+            "command": "c",
+            "timeoutMs": 100,
+            "layers": {
+              "unit": [
+                "a"
+              ],
+              "e2e": [
+                "b"
+              ]
+            },
+            "conditional": [
+              "a"
+            ],
+            "coverage": {
+              "reports": [
+                "c.xml"
+              ],
+              "format": "auto"
+            },
+            "suites": [
+              {
+                "name": "s",
+                "layer": "unit"
+              }
+            ],
+            "passthru": 1
+          },
+          "stripPrefix": [
+            "a"
+          ],
+          "entryPoints": [
+            "e"
+          ],
+          "other": 1
+        }
+      ],
+      "runners": {
+        "playwright": "pw"
+      },
+      "llm": {
+        "provider": "openai",
+        "model": "gpt",
+        "pipelines": {
+          "align": {
+            "tier": "fast",
+            "extra": 1
+          }
+        },
+        "fallback": [
+          {
+            "provider": "a",
+            "model": "b"
+          }
+        ],
+        "budget": {
+          "maxUsd": 5
+        },
+        "pricing": {
+          "gpt": {
+            "inputPerMTok": 1,
+            "outputPerMTok": 2
+          }
+        },
+        "apiKeyEnv": "OPENAI_API_KEY"
+      },
+      "triggers": {
+        "onPR": true
+      },
+      "heal": {
+        "maxRetries": 2,
+        "testCommand": "t"
+      },
+      "matrix": {
+        "format": "md",
+        "output": "o"
+      },
+      "remediate": {
+        "minSeverity": "high",
+        "sandbox": "docker",
+        "autoMerge": {
+          "enabled": true
+        }
+      },
+      "_comment": "kept"
+    }
+  },
+  "config/llm-empty-object": {
+    "ok": true,
+    "value": {
+      "apps": [
+        {
+          "name": "app",
+          "repo": ".",
+          "specDir": "specs",
+          "sources": {
+            "routes": [
+              "src/**/*.ts"
+            ],
+            "tests": [
+              "tests/**/*.test.ts"
+            ]
+          },
+          "framework": "vitest",
+          "testOutput": "tests/"
+        }
+      ],
+      "llm": {
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-6",
+        "apiKeyEnv": "ANTHROPIC_API_KEY"
+      }
+    }
+  },
+  "config/llm-provider-only": {
+    "ok": true,
+    "value": {
+      "apps": [
+        {
+          "name": "app",
+          "repo": ".",
+          "specDir": "specs",
+          "sources": {
+            "routes": [
+              "src/**/*.ts"
+            ],
+            "tests": [
+              "tests/**/*.test.ts"
+            ]
+          },
+          "framework": "vitest",
+          "testOutput": "tests/"
+        }
+      ],
+      "llm": {
+        "provider": "openai",
+        "model": "claude-sonnet-4-6",
+        "apiKeyEnv": "OPENAI_API_KEY"
+      }
+    }
+  },
+  "config/llm-bedrock-model": {
+    "ok": true,
+    "value": {
+      "apps": [
+        {
+          "name": "app",
+          "repo": ".",
+          "specDir": "specs",
+          "sources": {
+            "routes": [
+              "src/**/*.ts"
+            ],
+            "tests": [
+              "tests/**/*.test.ts"
+            ]
+          },
+          "framework": "vitest",
+          "testOutput": "tests/"
+        }
+      ],
+      "llm": {
+        "provider": "bedrock",
+        "model": "m",
+        "apiKeyEnv": "ANTHROPIC_API_KEY"
+      }
+    }
+  },
+  "config/llm-null-key-env": {
+    "ok": true,
+    "value": {
+      "apps": [
+        {
+          "name": "app",
+          "repo": ".",
+          "specDir": "specs",
+          "sources": {
+            "routes": [
+              "src/**/*.ts"
+            ],
+            "tests": [
+              "tests/**/*.test.ts"
+            ]
+          },
+          "framework": "vitest",
+          "testOutput": "tests/"
+        }
+      ],
+      "llm": {
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-6",
+        "apiKeyEnv": "MY_KEY",
+        "baseUrl": "http://x"
+      }
+    }
+  },
+  "config/llm-ide-override": {
+    "ok": true,
+    "value": {
+      "apps": [
+        {
+          "name": "app",
+          "repo": ".",
+          "specDir": "specs",
+          "sources": {
+            "routes": [
+              "src/**/*.ts"
+            ],
+            "tests": [
+              "tests/**/*.test.ts"
+            ]
+          },
+          "framework": "vitest",
+          "testOutput": "tests/"
+        }
+      ],
+      "llm": {
+        "provider": "openai",
+        "model": "x",
+        "apiKeyEnv": "OPENAI_API_KEY"
+      }
+    }
+  },
+  "config/phase3-blocks-empty": {
+    "ok": true,
+    "value": {
+      "proofStore": {
+        "notesRef": "refs/notes/specguard",
+        "remote": "origin",
+        "maxWalk": 500,
+        "verify": "off",
+        "autoFetch": "session",
+        "pruneDays": 90
+      },
+      "change": {
+        "redAcceptsErrors": "added-only",
+        "requireChangeRecord": true
+      },
+      "enforce": {
+        "default": "observe"
+      },
+      "hooks": {
+        "onError": "allow",
+        "bashGuard": false
+      },
+      "approvals": {},
+      "unrequested": {
+        "severity": "error"
+      },
+      "ci": {
+        "capabilityCoverage": true
+      },
+      "apps": [
+        {
+          "name": "app",
+          "repo": ".",
+          "specDir": "specs",
+          "sources": {
+            "routes": [
+              "src/**/*.ts"
+            ],
+            "tests": [
+              "tests/**/*.test.ts"
+            ]
+          },
+          "framework": "vitest",
+          "testOutput": "tests/"
+        }
+      ],
+      "llm": {
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-6",
+        "apiKeyEnv": "ANTHROPIC_API_KEY"
+      }
+    }
+  },
+  "config/phase3-blocks-partial": {
+    "ok": true,
+    "value": {
+      "proofStore": {
+        "notesRef": "refs/notes/specguard",
+        "remote": "up",
+        "maxWalk": 5,
+        "verify": "off",
+        "autoFetch": "session",
+        "pruneDays": 90
+      },
+      "change": {
+        "baseRef": "main",
+        "redAcceptsErrors": "added-only",
+        "requireChangeRecord": true
+      },
+      "enforce": {
+        "default": "observe",
+        "newCapabilities": "warn"
+      },
+      "hooks": {
+        "onError": "allow",
+        "bashGuard": false
+      },
+      "approvals": {
+        "ci": {
+          "requireReview": "enforce",
+          "allowSelf": true
+        }
+      },
+      "unrequested": {
+        "severity": "warn"
+      },
+      "ci": {
+        "capabilityCoverage": false
+      },
+      "apps": [
+        {
+          "name": "app",
+          "repo": ".",
+          "specDir": "specs",
+          "sources": {
+            "routes": [
+              "src/**/*.ts"
+            ],
+            "tests": [
+              "tests/**/*.test.ts"
+            ]
+          },
+          "framework": "vitest",
+          "testOutput": "tests/"
+        }
+      ],
+      "llm": {
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-6",
+        "apiKeyEnv": "ANTHROPIC_API_KEY"
+      }
+    }
+  },
+  "config/auth-strategies": {
+    "ok": true,
+    "value": {
+      "auth": {
+        "profiles": [
+          {
+            "name": "h",
+            "strategy": "header",
+            "headers": {
+              "X": "Y"
+            }
+          },
+          {
+            "name": "s",
+            "strategy": "script",
+            "scriptPath": "a.js"
+          }
+        ]
+      },
+      "apps": [
+        {
+          "name": "app",
+          "repo": ".",
+          "specDir": "specs",
+          "sources": {
+            "routes": [
+              "src/**/*.ts"
+            ],
+            "tests": [
+              "tests/**/*.test.ts"
+            ]
+          },
+          "framework": "vitest",
+          "testOutput": "tests/"
+        }
+      ],
+      "llm": {
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-6",
+        "apiKeyEnv": "ANTHROPIC_API_KEY"
+      }
+    }
+  },
+  "config/test-layers-partial": {
+    "ok": true,
+    "value": {
+      "apps": [
+        {
+          "name": "app",
+          "repo": ".",
+          "specDir": "specs",
+          "sources": {
+            "routes": [
+              "src/**/*.ts"
+            ],
+            "tests": [
+              "tests/**/*.test.ts"
+            ]
+          },
+          "framework": "vitest",
+          "testOutput": "tests/",
+          "test": {
+            "layers": {
+              "unit": [
+                "a"
+              ]
+            }
+          }
+        }
+      ],
+      "llm": {
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-6",
+        "apiKeyEnv": "ANTHROPIC_API_KEY"
+      }
+    }
+  },
+  "config/stripPrefix-string": {
+    "ok": true,
+    "value": {
+      "apps": [
+        {
+          "name": "app",
+          "repo": ".",
+          "specDir": "specs",
+          "sources": {
+            "routes": [
+              "src/**/*.ts"
+            ],
+            "tests": [
+              "tests/**/*.test.ts"
+            ]
+          },
+          "framework": "vitest",
+          "testOutput": "tests/",
+          "stripPrefix": "src/"
+        }
+      ],
+      "llm": {
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-6",
+        "apiKeyEnv": "ANTHROPIC_API_KEY"
+      }
+    }
+  },
+  "config/extends-unknown-keys": {
+    "ok": true,
+    "value": {
+      "apps": [
+        {
+          "name": "app",
+          "repo": ".",
+          "specDir": "specs",
+          "sources": {
+            "routes": [
+              "src/**/*.ts"
+            ],
+            "tests": [
+              "tests/**/*.test.ts"
+            ]
+          },
+          "framework": "vitest",
+          "testOutput": "tests/",
+          "future": true
+        }
+      ],
+      "llm": {
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-6",
+        "apiKeyEnv": "ANTHROPIC_API_KEY"
+      },
+      "futureThing": {
+        "a": 1
+      }
+    }
+  },
+  "config/err-no-apps": {
+    "ok": false,
+    "error": "Invalid config: apps: Required"
+  },
+  "config/err-empty-apps": {
+    "ok": false,
+    "error": "Invalid config: apps: Array must contain at least 1 element(s)"
+  },
+  "config/err-app-fields": {
+    "ok": false,
+    "error": "Invalid config: apps.0.name: Expected string, received number; apps.0.repo: Required; apps.0.specDir: Required; apps.0.sources: Required; apps.0.framework: Required; apps.0.testOutput: Required"
+  },
+  "config/err-bad-enum": {
+    "ok": false,
+    "error": "Invalid config: hooks.onError: Invalid enum value. Expected 'allow' | 'deny', received 'nope'; remediate.sandbox: Invalid enum value. Expected 'local' | 'docker', received 'vm'"
+  },
+  "config/err-bad-regex": {
+    "ok": false,
+    "error": "Invalid config: testStrength.conditional.0: not a valid regular expression"
+  },
+  "config/err-notes-ref": {
+    "ok": false,
+    "error": "Invalid config: proofStore.notesRef: a notes ref starts with refs/notes/; proofStore.remote: not a usable git remote name; proofStore.maxWalk: Number must be greater than or equal to 1"
+  },
+  "config/err-inside-path": {
+    "ok": false,
+    "error": "Invalid config: change.worktreeLinks.0: must be a relative path inside the repository; change.worktreeLinks.1: must be a relative path inside the repository"
+  },
+  "config/err-auth-form": {
+    "ok": false,
+    "error": "Invalid config: auth.profiles.0: auth profile 'a': strategy form needs loginUrl, usernameEnvVar and passwordEnvVar; auth.profiles.1: auth profile 'b': strategy token needs tokenEnvVar; auth.profiles.2.name: String must contain at least 1 character(s); auth.profiles.2: auth profile '': strategy form needs loginUrl, usernameEnvVar and passwordEnvVar"
+  },
+  "config/err-record-key-layer": {
+    "ok": false,
+    "error": "Invalid config: apps.0.test.layers.bogus: Invalid enum value. Expected 'unit' | 'integration' | 'e2e' | 'security' | 'functional', received 'bogus'"
+  },
+  "config/err-testability-rule": {
+    "ok": false,
+    "error": "Invalid config: testability.rules.bogus: not a testability rule id; testability.rules.T-LONG: Invalid enum value. Expected 'off' | 'warn' | 'error', received 'loud'; testability.waive.a.0: not a testability rule id"
+  },
+  "config/err-types": {
+    "ok": false,
+    "error": "Invalid config: granularity.target: Array must contain at most 2 element(s); granularity.target.0: Number must be greater than or equal to 1; llm.timeoutMs: Number must be greater than 0; llm.retries: Number must be less than or equal to 10; llm.redactPrompts: Expected boolean, received string; heal.maxRetries: Expected number, received string; heal.testCommand: Required"
+  },
+  "config/err-llm-not-object": {
+    "ok": false,
+    "error": "Invalid config: llm: Expected object, received string"
+  },
+  "config/err-llm-null": {
+    "ok": false,
+    "error": "Invalid config: llm: Expected object, received null"
+  },
+  "config/err-root-array": {
+    "ok": false,
+    "error": "Invalid config: (root): Expected object, received array"
+  },
+  "config/err-plugins": {
+    "ok": false,
+    "error": "Invalid config: plugins.0: Invalid input; plugins.1: Invalid input"
+  },
+  "config/err-ide-override": {
+    "ok": false,
+    "error": "Invalid config: SPECGUARD_IDE_LLM must be an object."
+  },
+  "workspace/minimal": {
+    "ok": true,
+    "value": {
+      "version": "1",
+      "name": "w",
+      "repos": {},
+      "units": {},
+      "ignored": {}
+    }
+  },
+  "workspace/full": {
+    "ok": true,
+    "value": {
+      "version": "1",
+      "name": "w",
+      "repos": {
+        "r": {
+          "path": "q",
+          "role": "consumer"
+        }
+      },
+      "units": {
+        "u": {
+          "path": "p",
+          "kind": "package",
+          "test": {
+            "command": "c"
+          },
+          "role": "package"
+        },
+        "r": {
+          "path": "q",
+          "kind": "repo",
+          "ecosystem": "js",
+          "role": "consumer"
+        }
+      },
+      "catalog": "c",
+      "source": {
+        "codeWorkspace": "x.code-workspace",
+        "mode": "auto",
+        "autoIgnoreUnconfigured": true
+      },
+      "server": {
+        "workspace": "w",
+        "projects": {
+          "a": "b"
+        }
+      },
+      "ignored": {
+        "a": {
+          "path": "a",
+          "role": "consumer",
+          "ignore": true,
+          "syncedValues": {
+            "k": "v"
+          },
+          "extra": 1,
+          "kind": "repo"
+        }
+      }
+    }
+  },
+  "workspace/source-defaults": {
+    "ok": true,
+    "value": {
+      "version": "1",
+      "name": "w",
+      "repos": {},
+      "units": {},
+      "source": {
+        "codeWorkspace": "x",
+        "mode": "prompt",
+        "autoIgnoreUnconfigured": true
+      },
+      "ignored": {}
+    }
+  },
+  "workspace/err": {
+    "ok": false,
+    "error": "Invalid config: version: Expected string, received number; name: Required; repos.a.path: Expected string, received number; repos.a.role: Required; units.u.kind: Invalid enum value. Expected 'repo' | 'package', received 'x'; units.u.ecosystem: Invalid enum value. Expected 'js' | 'python' | 'go' | 'rust', received 'java'; source.codeWorkspace: Required"
+  },
+  "workspace/err-repos-null": {
+    "ok": false,
+    "error": "Invalid config: repos: Expected object, received null"
+  },
+  "contracts/ok": {
+    "ok": true,
+    "value": {
+      "version": "1",
+      "generatedAt": "x",
+      "nodes": [
+        {
+          "id": "a::b",
+          "repo": "a",
+          "spec": "b",
+          "title": "t"
+        }
+      ],
+      "edges": [
+        {
+          "consumer": "a::b",
+          "provider": "c::d",
+          "type": "http",
+          "surface": [
+            "x"
+          ],
+          "lastVerified": null,
+          "source": "manual"
+        }
+      ]
+    }
+  },
+  "contracts/err": {
+    "ok": false,
+    "error": "Invalid config: contracts.json is invalid: version: Expected string, received number; generatedAt: Required; nodes.0.id: Expected string, received number; nodes.0.repo: Required; nodes.0.spec: Required; nodes.0.title: Required; edges.0.provider: Required; edges.0.type: Required; edges.0.surface: Expected array, received string; edges.0.lastVerified: Expected string, received number; edges.0.source: Invalid enum value. Expected 'traceability' | 'spec-block' | 'llm' | 'manual' | 'workspace', received 'bogus'"
+  },
+  "locations/ok": {
+    "ok": true,
+    "value": {
+      "version": 1,
+      "specPrefixes": {
+        "a": "x"
+      },
+      "apps": {
+        "a": {
+          "specs": "out",
+          "docs": "d"
+        }
+      }
+    }
+  },
+  "locations/err": {
+    "ok": false,
+    "error": "[\n  {\n    \"received\": 2,\n    \"code\": \"invalid_literal\",\n    \"expected\": 1,\n    \"path\": [\n      \"version\"\n    ],\n    \"message\": \"Invalid literal value, expected 1\"\n  },\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"string\",\n    \"received\": \"number\",\n    \"path\": [\n      \"specPrefixes\",\n      \"a\"\n    ],\n    \"message\": \"Expected string, received number\"\n  },\n  {\n    \"received\": \"bogus\",\n    \"code\": \"invalid_enum_value\",\n    \"options\": [\n      \"specs\",\n      \"tests.unit\",\n      \"tests.integration\",\n      \"tests.e2e\",\n      \"docs\",\n      \"plans\"\n    ],\n    \"path\": [\n      \"apps\",\n      \"a\",\n      \"bogus\"\n    ],\n    \"message\": \"Invalid enum value. Expected 'specs' | 'tests.unit' | 'tests.integration' | 'tests.e2e' | 'docs' | 'plans', received 'bogus'\"\n  },\n  {\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"type\": \"string\",\n    \"inclusive\": true,\n    \"exact\": false,\n    \"message\": \"String must contain at least 1 character(s)\",\n    \"path\": [\n      \"apps\",\n      \"a\",\n      \"specs\"\n    ]\n  }\n]"
+  },
+  "locations/err-missing-apps": {
+    "ok": false,
+    "error": "[\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"object\",\n    \"received\": \"undefined\",\n    \"path\": [\n      \"apps\"\n    ],\n    \"message\": \"Required\"\n  }\n]"
+  },
+  "snapshot/minimal": {
+    "ok": true,
+    "value": {
+      "ok": true,
+      "snapshot": {
+        "version": 1,
+        "project": "demo",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "engineVersion": "0.7.4",
+        "hashVersion": 1,
+        "origin": "local",
+        "specsRoot": "specs",
+        "files": {
+          "specs/system.md": "# x"
+        },
+        "trace": {
+          "version": 1,
+          "generated": "x",
+          "nodes": [],
+          "unowned": [],
+          "issues": [],
+          "totals": {
+            "claims": 0,
+            "sourceFiles": 0
+          }
+        },
+        "ledger": {},
+        "plans": []
+      }
+    }
+  },
+  "snapshot/loose-extras": {
+    "ok": true,
+    "value": {
+      "ok": true,
+      "snapshot": {
+        "version": 1,
+        "project": "demo",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "engineVersion": "0.7.4",
+        "hashVersion": 1,
+        "origin": "local",
+        "runner": {
+          "kind": "laptop",
+          "host": "h.example"
+        },
+        "specsRoot": "specs",
+        "files": {
+          "specs/system.md": "# x"
+        },
+        "trace": {
+          "version": 1,
+          "generated": "x",
+          "nodes": [],
+          "unowned": [],
+          "issues": [],
+          "totals": {
+            "claims": 0,
+            "sourceFiles": 0
+          }
+        },
+        "ledger": {},
+        "proofSource": {
+          "kind": "note",
+          "more": 1
+        },
+        "plans": [],
+        "contracts": {
+          "nodes": [
+            {
+              "a": 1
+            }
+          ],
+          "edges": []
+        },
+        "extra": 1
+      }
+    }
+  },
+  "snapshot/err-version": {
+    "ok": true,
+    "value": {
+      "ok": false,
+      "error": "snapshot is invalid at version: Invalid input: expected 1"
+    }
+  },
+  "snapshot/err-project": {
+    "ok": true,
+    "value": {
+      "ok": false,
+      "error": "snapshot is invalid at project: a project name is letters, digits, dots, dashes and underscores"
+    }
+  },
+  "snapshot/err-files": {
+    "ok": true,
+    "value": {
+      "ok": false,
+      "error": "snapshot is invalid at files.other/x.md: other/x.md: files must be markdown under specs/, with no .. or absolute paths"
+    }
+  },
+  "snapshot/err-strict-runner": {
+    "ok": true,
+    "value": {
+      "ok": false,
+      "error": "snapshot is invalid at runner: Unrecognized key: \"extra\""
+    }
+  },
+  "snapshot/err-json": {
+    "ok": true,
+    "value": {
+      "ok": false,
+      "error": "snapshot is not valid JSON"
+    }
+  },
+  "snapshot/schema-trace-missing": {
+    "ok": true,
+    "value": {
+      "issues": [
+        {
+          "path": "trace",
+          "message": "Invalid input: expected object, received undefined"
+        }
+      ]
+    }
+  },
+  "plan/item-ok": {
+    "ok": true,
+    "value": {
+      "data": {
+        "id": "a",
+        "title": "t",
+        "severity": "high",
+        "type": "dependency",
+        "change": "dependency",
+        "summary": "s",
+        "findings": [
+          {
+            "id": "f",
+            "detector": "advisory",
+            "message": "m"
+          }
+        ],
+        "claims": [],
+        "files": [],
+        "verify": {
+          "scope": "listed",
+          "claims": []
+        },
+        "status": "open",
+        "statusHistory": [],
+        "fingerprint": "abc",
+        "extra": 1
+      }
+    }
+  },
+  "plan/item-err": {
+    "ok": true,
+    "value": {
+      "issues": [
+        {
+          "path": "severity",
+          "message": "Invalid option: expected one of \"critical\"|\"high\"|\"moderate\"|\"low\"|\"info\""
+        },
+        {
+          "path": "change",
+          "message": "Invalid option: expected one of \"code\"|\"spec\"|\"dependency\"|\"config\""
+        },
+        {
+          "path": "findings.0.id",
+          "message": "Invalid input: expected string, received undefined"
+        },
+        {
+          "path": "findings.0.detector",
+          "message": "Invalid option: expected one of \"advisory\"|\"semgrep\"|\"gitleaks\"|\"spec-review\"|\"plugin\""
+        },
+        {
+          "path": "findings.0.message",
+          "message": "Invalid input: expected string, received undefined"
+        },
+        {
+          "path": "verify.scope",
+          "message": "Invalid option: expected one of \"listed\"|\"all-proven\""
+        },
+        {
+          "path": "verify.claims",
+          "message": "Invalid input: expected array, received undefined"
+        },
+        {
+          "path": "status",
+          "message": "Invalid option: expected one of \"open\"|\"planned\"|\"in-progress\"|\"fixed\"|\"verified\"|\"wont-fix\""
+        }
+      ]
+    }
+  },
+  "plan/plan-ok": {
+    "ok": true,
+    "value": {
+      "data": {
+        "version": 1,
+        "id": "p",
+        "createdAt": "x",
+        "tool": {
+          "name": "specguard"
+        },
+        "items": [
+          {
+            "id": "a",
+            "title": "t",
+            "severity": "high",
+            "type": "dependency",
+            "change": "dependency",
+            "summary": "s",
+            "findings": [
+              {
+                "id": "f",
+                "detector": "advisory",
+                "message": "m"
+              }
+            ],
+            "claims": [],
+            "files": [],
+            "verify": {
+              "scope": "listed",
+              "claims": []
+            },
+            "status": "open",
+            "statusHistory": [],
+            "fingerprint": "abc"
+          }
+        ]
+      }
+    }
+  },
+  "plan/plan-err": {
+    "ok": true,
+    "value": {
+      "issues": [
+        {
+          "path": "version",
+          "message": "Invalid input: expected 1"
+        },
+        {
+          "path": "id",
+          "message": "Invalid input: expected string, received undefined"
+        },
+        {
+          "path": "createdAt",
+          "message": "Invalid input: expected string, received undefined"
+        },
+        {
+          "path": "tool.name",
+          "message": "Invalid input: expected \"specguard\""
+        },
+        {
+          "path": "items.0",
+          "message": "Invalid input: expected object, received number"
+        }
+      ]
+    }
+  },
+  "specmap/defaults": {
+    "ok": true,
+    "value": {
+      "data": {
+        "system": {
+          "title": "t",
+          "problem": "p",
+          "users": [],
+          "value": "v",
+          "nonGoals": []
+        },
+        "capabilities": [
+          {
+            "id": "a-b",
+            "title": "t",
+            "value": "v",
+            "rationale": "",
+            "sources": [],
+            "tests": [],
+            "docs": [],
+            "specs": [],
+            "components": [
+              {
+                "id": "c",
+                "title": "t",
+                "value": "v",
+                "sources": []
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "specmap/err": {
+    "ok": true,
+    "value": {
+      "issues": [
+        {
+          "path": "system.title",
+          "message": "Required"
+        },
+        {
+          "path": "system.problem",
+          "message": "Required"
+        },
+        {
+          "path": "system.value",
+          "message": "Required"
+        },
+        {
+          "path": "capabilities.0.id",
+          "message": "Invalid"
+        },
+        {
+          "path": "capabilities.0.title",
+          "message": "Required"
+        },
+        {
+          "path": "capabilities.0.value",
+          "message": "Required"
+        }
+      ]
+    }
+  },
+  "specmap/empty-caps": {
+    "ok": true,
+    "value": {
+      "issues": [
+        {
+          "path": "capabilities",
+          "message": "Array must contain at least 1 element(s)"
+        }
+      ]
+    }
+  },
+  "cluster/err": {
+    "ok": true,
+    "value": {
+      "issues": [
+        {
+          "path": "system.title",
+          "message": "Expected string, received number"
+        },
+        {
+          "path": "system.problem",
+          "message": "Required"
+        },
+        {
+          "path": "system.users",
+          "message": "Required"
+        },
+        {
+          "path": "system.value",
+          "message": "Required"
+        },
+        {
+          "path": "system.nonGoals",
+          "message": "Required"
+        },
+        {
+          "path": "capabilities",
+          "message": "Required"
+        }
+      ]
+    }
+  },
+  "synth/ok": {
+    "ok": true,
+    "value": {
+      "data": {
+        "problemAndValue": "p",
+        "users": [
+          "u"
+        ],
+        "requirements": [
+          {
+            "text": "t"
+          }
+        ],
+        "scenarios": [
+          {
+            "name": "n",
+            "steps": [
+              "s"
+            ],
+            "expected": [
+              "e"
+            ]
+          }
+        ],
+        "security": "",
+        "interfaces": "",
+        "outOfScope": ""
+      }
+    }
+  },
+  "synth/err": {
+    "ok": true,
+    "value": {
+      "issues": [
+        {
+          "path": "problemAndValue",
+          "message": "Required"
+        },
+        {
+          "path": "users",
+          "message": "Expected array, received string"
+        },
+        {
+          "path": "requirements",
+          "message": "Array must contain at least 1 element(s)"
+        },
+        {
+          "path": "scenarios",
+          "message": "Required"
+        },
+        {
+          "path": "security",
+          "message": "Required"
+        },
+        {
+          "path": "interfaces",
+          "message": "Required"
+        },
+        {
+          "path": "outOfScope",
+          "message": "Required"
+        }
+      ]
+    }
+  },
+  "picks/ok": {
+    "ok": true,
+    "value": {
+      "data": {
+        "picks": [
+          {
+            "providerId": 3,
+            "reason": "r",
+            "confidence": 0.5
+          },
+          {
+            "providerId": "x",
+            "reason": "r",
+            "confidence": 1
+          }
+        ]
+      }
+    }
+  },
+  "picks/err": {
+    "ok": true,
+    "value": {
+      "issues": [
+        {
+          "path": "picks.0.providerId",
+          "message": "Invalid input"
+        },
+        {
+          "path": "picks.0.reason",
+          "message": "Expected string, received number"
+        },
+        {
+          "path": "picks.0.confidence",
+          "message": "Number must be less than or equal to 1"
+        }
+      ]
+    }
+  },
+  "experience/err": {
+    "ok": true,
+    "value": {
+      "issues": [
+        {
+          "path": "version",
+          "message": "Invalid literal value, expected 1"
+        },
+        {
+          "path": "title",
+          "message": "Required"
+        },
+        {
+          "path": "overview",
+          "message": "Required"
+        },
+        {
+          "path": "groups",
+          "message": "Required"
+        },
+        {
+          "path": "journeys",
+          "message": "Required"
+        },
+        {
+          "path": "placements",
+          "message": "Required"
+        }
+      ]
+    }
+  },
+  "rollup/err": {
+    "ok": true,
+    "value": {
+      "issues": [
+        {
+          "path": "version",
+          "message": "Invalid literal value, expected 1"
+        },
+        {
+          "path": "workspace",
+          "message": "Required"
+        },
+        {
+          "path": "generated",
+          "message": "Required"
+        },
+        {
+          "path": "repos",
+          "message": "Required"
+        },
+        {
+          "path": "totals",
+          "message": "Required"
+        }
+      ]
+    }
+  },
+  "catalog/yaml-defaults": {
+    "ok": true,
+    "value": [
+      {
+        "id": "7",
+        "title": "",
+        "area": "",
+        "summary": "",
+        "requires": [
+          "api"
+        ],
+        "specs": [],
+        "tests": {
+          "unit": [
+            "a.test.ts"
+          ],
+          "regression": [],
+          "integration": [],
+          "proof": []
+        },
+        "externalIds": [],
+        "tags": [],
+        "status": "planned"
+      },
+      {
+        "id": "b",
+        "title": "T",
+        "area": "",
+        "summary": "",
+        "requires": [],
+        "specs": [
+          "one"
+        ],
+        "tests": {
+          "unit": [],
+          "regression": [],
+          "integration": [],
+          "proof": []
+        },
+        "externalIds": [],
+        "tags": [
+          "1",
+          "2"
+        ],
+        "status": "planned"
+      }
+    ]
+  },
+  "catalog/yaml-tests-null": {
+    "ok": true,
+    "value": [
+      {
+        "id": "a",
+        "title": "",
+        "area": "",
+        "summary": "",
+        "requires": [],
+        "specs": [],
+        "tests": {
+          "unit": [],
+          "regression": [],
+          "integration": [],
+          "proof": []
+        },
+        "externalIds": [],
+        "tags": [],
+        "status": "planned"
+      }
+    ]
+  },
+  "catalog/yaml-err-version": {
+    "ok": false,
+    "error": "Invalid catalog: f.yaml: version: Invalid literal value, expected 1"
+  },
+  "catalog/yaml-err-feature": {
+    "ok": false,
+    "error": "Invalid catalog: f.yaml: features.0.id: String must contain at least 1 character(s); features.0.title: Expected string, received number; features.0.tests: Expected object, received number; features.0.status: Expected string, received array"
+  },
+  "catalog/yaml-err-missing-id": {
+    "ok": false,
+    "error": "Invalid catalog: f.yaml: features.0.id: Required"
+  },
+  "catalog/yaml-err-not-doc": {
+    "ok": false,
+    "error": "Invalid catalog: f.yaml: (root): Expected object, received array"
+  },
+  "catalog/list-ok": {
+    "ok": true,
+    "value": [
+      {
+        "id": "1",
+        "title": "",
+        "area": "",
+        "summary": "",
+        "requires": [],
+        "specs": [],
+        "tests": {
+          "unit": [
+            "x"
+          ],
+          "regression": [],
+          "integration": [],
+          "proof": []
+        },
+        "externalIds": [],
+        "tags": [],
+        "status": "planned"
+      },
+      {
+        "id": "two",
+        "title": "",
+        "area": "",
+        "summary": "",
+        "requires": [],
+        "specs": [],
+        "tests": {
+          "unit": [],
+          "regression": [],
+          "integration": [],
+          "proof": []
+        },
+        "externalIds": [],
+        "tags": [],
+        "status": "planned"
+      }
+    ]
+  },
+  "catalog/list-err": {
+    "ok": false,
+    "error": "Invalid catalog: l.yaml[1]: id: Required"
+  },
+  "catalog/feature-schema": {
+    "ok": true,
+    "value": {
+      "data": {
+        "id": "5",
+        "title": "",
+        "area": "",
+        "summary": "",
+        "requires": [],
+        "specs": [],
+        "tests": {
+          "unit": [],
+          "regression": [],
+          "integration": [],
+          "proof": []
+        },
+        "externalIds": [],
+        "tags": [],
+        "status": "planned"
+      }
+    }
+  },
+  "api/ws-ok": {
+    "ok": true,
+    "value": {
+      "status": 200,
+      "body": {
+        "name": "team",
+        "description": "d",
+        "projects": [
+          {
+            "project": "p1",
+            "key": "k"
+          }
+        ],
+        "updatedBy": "u"
+      }
+    }
+  },
+  "api/ws-no-projects": {
+    "ok": true,
+    "value": {
+      "status": 400,
+      "body": {
+        "error": "projects: Required"
+      }
+    }
+  },
+  "api/ws-bad": {
+    "ok": true,
+    "value": {
+      "status": 400,
+      "body": {
+        "error": "description: String must contain at most 500 character(s); projects.0.project: not a valid project name; projects.0.key: Expected string, received number; projects.1.project: Required"
+      }
+    }
+  },
+  "api/ws-not-object": {
+    "ok": true,
+    "value": {
+      "status": 400,
+      "body": {
+        "error": "(body): Expected object, received array"
+      }
+    }
+  },
+  "api/ws-bad-json": {
+    "ok": true,
+    "value": {
+      "status": 400,
+      "body": {
+        "error": "the body is not valid JSON"
+      }
+    }
+  }
+}
