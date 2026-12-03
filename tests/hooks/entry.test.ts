@@ -214,7 +214,13 @@ describe('the hook entry, spawned as the plugin runs it [spec-first-changes]', (
     const baseline = [30, 32, 35, 38, 40];
     expect(judgeLatency({ hook: baseline.map((b) => b + 300), baseline }, { ceilingP50Ms: ENTRY_CEILING_MS }).ok).toBe(false);
     expect(judgeLatency({ hook: baseline.map((b) => b * 2), baseline }, { ceilingP50Ms: ENTRY_CEILING_MS }).ok).toBe(true);
-    // A slow baseline cannot hide a regression: 250 ms against 100 ms is within 3x but over the absolute margin.
+    // The margin compares fastest samples, so load that scales both series does not trip it, and a real regression does.
+    const loadedBase = [50, 150, 250, 150, 150];
+    const loadedHook = [130, 300, 450, 300, 300];
+    expect(judgeLatency({ hook: loadedHook, baseline: loadedBase }, { ceilingP50Ms: ENTRY_CEILING_MS }).ok).toBe(true);
+    const quietBase = [40, 40, 40, 40, 40];
+    expect(judgeLatency({ hook: quietBase.map(() => 200), baseline: quietBase }, { ceilingP50Ms: ENTRY_CEILING_MS }).ok).toBe(false);
+    // Within 3x on the medians but over the margin on the fastest samples.
     const slowBase = [100, 100, 100, 100, 100];
     expect(judgeLatency({ hook: slowBase.map((b) => b + MARGIN_MS + 50), baseline: slowBase }, { ceilingP50Ms: ENTRY_CEILING_MS }).ok).toBe(false);
     expect(judgeLatency({ hook: slowBase.map((b) => b + MARGIN_MS - 10), baseline: slowBase }, { ceilingP50Ms: ENTRY_CEILING_MS }).ok).toBe(true);

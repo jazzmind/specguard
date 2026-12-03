@@ -12,8 +12,11 @@ import { expect } from 'vitest';
  * Measurements the multiple was chosen from (hook median / bare node median, same run), made by the reviewer:
  *   quiet machine: ratios of 1.8 to 2.0 (the builder saw about 55 ms / 40 ms, near 1.4; cold rebuild under 200 ms).
  *   loaded machine (18 busy node loops): ratios of 1.8 to 2.1.
- * A multiple of 3 leaves room above the measured ratios. The multiple alone would let a slow baseline hide a
- * regression of about 75 ms, so the hook median must also be at most the baseline median plus MARGIN_MS.
+ * A multiple of 3 leaves room above the measured ratios, and is applied to the medians. MARGIN_MS is applied to the
+ * fastest sample of each series (min hook - min baseline), the sample load affects least: load scales the hook and bare
+ * node start-up together (the hook takes about 2x as long), so a margin on medians would fail an unchanged hook once
+ * the baseline passes about 100 ms. On a quiet machine the hook already sits 30 to 35 ms above the baseline, so the
+ * margin catches a regression of more than roughly MARGIN_MS minus that gap.
  */
 export const LATENCY_MULTIPLE = 3;
 export const MARGIN_MS = 100;
@@ -74,9 +77,9 @@ export function judgeLatency(series: Series, opts: JudgeOpts): Judgement {
   for (const f of figures) {
     const hook = percentile(series.hook, f.p);
     const base = percentile(series.baseline, f.p);
-    const pass = hook <= LATENCY_MULTIPLE * base && hook < f.ceiling && (f.p !== 50 || hook <= base + MARGIN_MS);
+    const pass = hook <= LATENCY_MULTIPLE * base && hook < f.ceiling && (f.p !== 50 || Math.min(...series.hook) - Math.min(...series.baseline) <= MARGIN_MS);
     ok = ok && pass;
-    lines.push(`${f.name}: hook ${Math.round(hook)} ms, baseline ${Math.round(base)} ms, allowed ${LATENCY_MULTIPLE}x baseline = ${Math.round(LATENCY_MULTIPLE * base)} ms${f.p === 50 ? `, within ${MARGIN_MS} ms of baseline` : ''} and under ${f.ceiling} ms: ${pass ? 'ok' : 'FAILED'}`);
+    lines.push(`${f.name}: hook ${Math.round(hook)} ms, baseline ${Math.round(base)} ms, allowed ${LATENCY_MULTIPLE}x baseline = ${Math.round(LATENCY_MULTIPLE * base)} ms${f.p === 50 ? `, fastest sample within ${MARGIN_MS} ms of baseline's` : ''} and under ${f.ceiling} ms: ${pass ? 'ok' : 'FAILED'}`);
   }
   const message = [
     `hook latency against bare node start-up (multiple ${LATENCY_MULTIPLE}x)`,
