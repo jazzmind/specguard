@@ -489,11 +489,15 @@ export interface LlmConfig {
   /** Name of the env var holding the API key. Bedrock IAM names a chain variable; the call uses SigV4. */
   apiKeyEnv: string;
   /**
-   * Endpoint override. Used by `openai`, `litellm`, `xai`, `cursor`, `bedrock-iam` and `bedrock-mantle`.
+   * Endpoint override. Used by `anthropic` (the AI SDK base includes `/v1`, e.g. `https://gw.example/v1`), `openai`, `litellm`, `xai`, `cursor`, `bedrock-iam` and `bedrock-mantle`.
    * Overrides `OPENAI_BASE_URL`, `LITELLM_BASE_URL` or `XAI_BASE_URL` for the matching provider, so one
    * server process can serve projects that use different gateways.
    */
   baseUrl?: string;
+  /** Static, non-secret headers sent with every call to header-capable providers (never bedrock-iam). */
+  headers?: Record<string, string>;
+  /** Prefix of the per-call label headers (run, repo, phase, rule, ...). Default `x-specguard-`. */
+  labelHeaderPrefix?: string;
   /**
    * Named model tiers. `fast` serves high-volume, latency-sensitive calls
    * (file summaries, on-demand docs, history proposals); `frontier` serves

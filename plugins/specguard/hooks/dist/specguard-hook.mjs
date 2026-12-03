@@ -7038,13 +7038,14 @@ import { AsyncLocalStorage } from "node:async_hooks";
 function configureLlm(next) {
   runtime = next;
 }
-var runtime, pipelineStore, scopeStore;
+var runtime, pipelineStore, scopeStore, labelStore;
 var init_llm_runtime = __esm({
   "src/core/llm-runtime.ts"() {
     "use strict";
     runtime = null;
     pipelineStore = new AsyncLocalStorage();
     scopeStore = new AsyncLocalStorage();
+    labelStore = new AsyncLocalStorage();
   }
 });
 
@@ -7813,6 +7814,8 @@ var init_config = __esm({
       model: external_exports.string().default("claude-sonnet-4-6"),
       apiKeyEnv: external_exports.string().optional(),
       baseUrl: external_exports.string().optional(),
+      headers: external_exports.record(external_exports.string(), external_exports.string()).optional(),
+      labelHeaderPrefix: external_exports.string().optional(),
       models: external_exports.object({ fast: llmTargetSchema.optional(), frontier: llmTargetSchema.optional() }).optional(),
       pipelines: external_exports.record(
         external_exports.string(),

@@ -36,6 +36,7 @@ import { loadReplay, previewOf, replayKey, saveReplay, type ReplayKind } from '.
 import {
   addRunSpend,
   currentLlmScope,
+  currentLlmLabels,
   currentPipeline,
   getLlmRuntime,
   markBudgetExceeded,
@@ -44,6 +45,7 @@ import {
 } from './llm-runtime.js';
 import { estimateUsd, priceFor, recordUsage } from './llm-usage.js';
 import { KEYLESS_PROVIDERS } from './llm-provider-ids.js';
+import { labelHeaders, labelsFromEnv } from './gateway-labels.js';
 import { buildLanguageModel } from './llm-providers.js';
 import type { LlmTarget, LlmTier } from './types.js';
 
@@ -55,6 +57,7 @@ export {
   setDefaultPipeline,
   setRecordMode,
   budgetExceededMessage,
+  withLlmLabels,
 } from './llm-runtime.js';
 
 /** Options shared by all LLM generation calls. */
@@ -441,16 +444,17 @@ async function invoke<T>(
  */
 export function scopeCallOptions(provider: string): { providerOptions?: Record<string, Record<string, unknown>>; headers?: Record<string, string> } {
   const scope = currentLlmScope();
-  if (!scope?.user && !scope?.tags?.length) return {};
   // SigV4 signs the request. Extra headers are omitted so they cannot sit outside the signature.
   if (provider === 'bedrock-iam') return {};
-  if (provider === 'anthropic') return scope.user ? { providerOptions: { anthropic: { metadata: { userId: scope.user } } } } : {};
-  const openaiUser = scope.user ? { providerOptions: { openai: { user: scope.user } } } : {};
-  if (provider === 'bedrock-mantle') return openaiUser;
-  return {
-    ...openaiUser,
-    ...(scope.tags?.length ? { headers: { 'x-litellm-tags': scope.tags.join(',') } } : {}),
-  };
+  const llm = getLlmRuntime()?.llm;
+  const attribution = provider === 'bedrock-mantle' ? {} : labelHeaders({ ...labelsFromEnv(), ...currentLlmLabels() }, { prefix: llm?.labelHeaderPrefix, static: llm?.headers });
+  const gatewayHeaders = provider === 'anthropic' || provider === 'bedrock-mantle' ? attribution : { ...(scope?.tags?.length ? { 'x-litellm-tags': scope.tags.join(',') } : {}), ...attribution };
+  const headers = Object.keys(gatewayHeaders).length ? { headers: gatewayHeaders } : {};
+  if (provider === 'anthropic') {
+    return { ...(scope?.user ? { providerOptions: { anthropic: { metadata: { userId: scope.user } } } } : {}), ...headers };
+  }
+  const openaiUser = scope?.user ? { providerOptions: { openai: { user: scope.user } } } : {};
+  return { ...openaiUser, ...headers };
 }
 
 function userMessages(opts: LlmTextOpts) {
