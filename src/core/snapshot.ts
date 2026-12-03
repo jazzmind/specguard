@@ -6,10 +6,11 @@
  * Spec: specs/capabilities/team-server.md
  */
 import { createHash } from 'node:crypto';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { RemediationPlanSchema } from './remediation-schema.js';
 import { GATE_RUNNER_KINDS, HOST_LABEL } from './runner.js';
+import { safeEcho } from './zod-format.js';
 import { SNAPSHOT_DIGEST_SECTIONS, type SnapshotDigest } from './publish-contract.js';
 
 export const SNAPSHOT_VERSION = 1;
@@ -111,7 +112,7 @@ export function parseSnapshot(text: string): SnapshotParse {
   const parsed = SnapshotSchema.safeParse(raw);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
-    return { ok: false, error: `snapshot is invalid at ${issue.path.join('.') || '(root)'}: ${issue.message}` };
+    return { ok: false, error: safeEcho(`snapshot is invalid at ${issue.path.join('.') || '(root)'}: ${issue.message}`, 300) };
   }
   return { ok: true, snapshot: parsed.data };
 }

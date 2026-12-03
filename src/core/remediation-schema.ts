@@ -15,7 +15,7 @@
  *
  * Spec: specs/capabilities/security-and-remediation.md
  */
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { FINDING_CLASSES } from './finding-taxonomy.js';
 

@@ -15,6 +15,7 @@ import type { SpecGuardConfig } from './types.js';
 import { ConfigNotFoundError, ConfigInvalidError } from './errors.js';
 import { readFile, fileExists } from './reader.js';
 import { loadConfig } from './config.js';
+import { formatZodIssues } from './zod-format.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -127,7 +128,7 @@ const repoSchema = z
     description: z.string().optional(),
     ...unitStateFields,
   })
-  .passthrough();
+  .loose();
 
 const unitSchema = z
   .object({
@@ -137,10 +138,10 @@ const unitSchema = z
     description: z.string().optional(),
     packageName: z.string().optional(),
     ecosystem: z.enum(['js', 'python', 'go', 'rust']).optional(),
-    test: z.object({ command: z.string().optional(), framework: z.string().optional() }).passthrough().optional(),
+    test: z.object({ command: z.string().optional(), framework: z.string().optional() }).loose().optional(),
     ...unitStateFields,
   })
-  .passthrough();
+  .loose();
 
 const sourceSchema = z
   .object({
@@ -149,7 +150,7 @@ const sourceSchema = z
     autoIgnoreUnconfigured: z.boolean().default(true),
     syncedAt: z.string().optional(),
   })
-  .passthrough();
+  .loose();
 
 const workspaceSchema = z
   .object({
@@ -162,10 +163,10 @@ const workspaceSchema = z
     source: sourceSchema.optional(),
     server: z
       .object({ workspace: z.string().optional(), projects: z.record(z.string(), z.string()).optional() })
-      .passthrough()
+      .loose()
       .optional(),
   })
-  .passthrough();
+  .loose();
 
 /** Relative path from workspace root to the manifest file. */
 export const WORKSPACE_REL = path.join('.specguard', 'workspace.json');
@@ -188,16 +189,6 @@ async function findWorkspaceDir(start: string): Promise<string | null> {
     if (parent === dir) return null;
     dir = parent;
   }
-}
-
-/** Format a ZodError into a readable single-line message. */
-function formatZodError(err: z.ZodError): string {
-  return err.errors
-    .map((e) => {
-      const where = e.path.length > 0 ? e.path.join('.') : '(root)';
-      return `${where}: ${e.message}`;
-    })
-    .join('; ');
 }
 
 /** Directory (under the `.code-workspace` file's folder) that holds a workspace's manifest by default. */
@@ -302,7 +293,7 @@ export async function loadWorkspace(cwd: string = process.cwd(), explicit?: stri
 
   const result = workspaceSchema.safeParse(parsed);
   if (!result.success) {
-    throw new ConfigInvalidError(formatZodError(result.error), result.error);
+    throw new ConfigInvalidError(formatZodIssues(result.error, parsed), result.error);
   }
 
   const manifest = result.data as unknown as WorkspaceManifest;
