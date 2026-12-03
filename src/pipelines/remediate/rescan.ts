@@ -53,7 +53,7 @@ export async function scanCode(config: SpecGuardConfig, root: string, deps: Reme
   let semgrepOk = dirs.length > 0;
   for (const dir of dirs) {
     try {
-      const res = await (deps.sast ?? ((d: string) => sast.run(d)))(dir);
+      const res = await (deps.sast ?? ((d: string) => sast.run(d, undefined, { disableNosem: true })))(dir);
       if (!res.ok) {
         semgrepOk = false;
         break;

@@ -14,6 +14,8 @@ import type { CallLabels } from './gateway-labels.js';
 import type { LlmConfig } from './types.js';
 
 export interface LlmRuntime {
+  /** Where the endpoint settings in `llm` came from; absent means the operator's (a server, a test). */
+  trust?: { trusted: boolean; layer?: LlmConfig };
   rootDir: string;
   llm: LlmConfig;
 }

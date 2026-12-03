@@ -12,6 +12,7 @@ const argv = process.argv.slice(2);
 if (argv[0] === '--help') {
   if (cfg.help === 'fail') process.exit(1);
   const lines = ['Usage: claude [options]', '  --tools <tools...>', '  --setting-sources <sources>'];
+  if (cfg.help !== 'no-safe-mode') lines.push('  --safe-mode');
   if (cfg.help !== 'no-restricted') lines.push('  --restricted');
   if (cfg.help === 'no-tools') lines.splice(1, 1);
   process.stdout.write(lines.join('\n') + '\n');

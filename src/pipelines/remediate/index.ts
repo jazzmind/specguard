@@ -22,7 +22,9 @@ import { emptyResult, type PipelineResult, type RemediateConfig, type SpecGuardC
 import { sast } from '../security.js';
 import { applyCodeFix, applyDependency, collectChanges, DEFAULT_LIMITS, enforce, scopeFor, snapshotTree } from './apply.js';
 import { runBaseline, type BaselineResult } from './baseline.js';
-import { resolveFixerSettings } from '../../core/fixer-trust.js';
+import { addedSuppressionMarkers } from './suppression.js';
+import { UNTRUSTED_NOTICE } from '../../core/untrusted-repo.js';
+import { effectiveLimits, effectiveRemediate, resolveFixerSettings, untrustedRepoMode } from '../../core/fixer-trust.js';
 import { resolveCodeFixer } from './code-fix.js';
 import { detect } from './detect.js';
 import {
@@ -103,7 +105,7 @@ export function pseudoAdvisory(i: SastIssue): Advisory {
 export async function runRemediate(config: SpecGuardConfig, opts: RemediateOpts = {}, depsIn: Partial<RemediateDeps> = {}): Promise<RemediateResult> {
   const result: RemediateResult = emptyResult('remediate');
   const deps: RemediateDeps = { ...defaultDeps(), ...depsIn };
-  const cfg: RemediateConfig = config.remediate ?? {};
+  const cfg: RemediateConfig = effectiveRemediate(config);
   const root = config.rootDir ?? process.cwd();
   const log = (line: string) => {
     result.messages.push(line);
@@ -112,6 +114,7 @@ export async function runRemediate(config: SpecGuardConfig, opts: RemediateOpts 
   const threshold = opts.minSeverity ?? parseSeverity(cfg.minSeverity) ?? 'high';
   const runId = opts.runId ?? `rem-${deps.now().toISOString().replace(/[:.]/g, '-')}`;
   const allowMajor = opts.allowMajor ?? cfg.allowMajor ?? false;
+  if (untrustedRepoMode()) result.messages.push(UNTRUSTED_NOTICE); // the CLI already printed it; kept in the report
   const mode = opts.scanOnly ? 'scan-only' : opts.dryRun ? 'dry-run' : 'full';
 
   // ---- detection (read-only, user's tree) --------------------------------------------------------
@@ -181,8 +184,10 @@ export async function runRemediate(config: SpecGuardConfig, opts: RemediateOpts 
     // ---- plan ------------------------------------------------------------------------------------
     const llmOn = !(opts.noLlm || deps.llm === false);
     // `--no-llm` also turns the agent fixer off, unless the operator set SPECGUARD_FIXER=claude-code (a repository config cannot).
-    const codeFixOn = llmOn || Boolean(deps.codeFix) || resolveFixerSettings(config).fixerFromEnv;
-    const maxAdv = cfg.maxAdvisories ?? 5;
+    const fixerSt = resolveFixerSettings(config);
+    const codeFixOn = (llmOn || Boolean(deps.codeFix) || fixerSt.fixerFromEnv) && !(fixerSt.skipReason && !deps.codeFix);
+    const codeFixOffWhy = fixerSt.skipReason && !deps.codeFix ? `code fixes skipped: ${fixerSt.skipReason}` : 'code fixes need the LLM layer (disabled for this run)';
+    const maxAdv = effectiveLimits(config).maxAdvisories ?? 5;
     const plan: PlanItem[] = await planDependencies(config, detection, deps, deps.run, { allowMajor, branchPrefix: prefix, maxAdvisories: maxAdv, threshold, checkPr: Boolean(opts.pr), llm: llmOn, repoRoot: gitTop }, (m) => log(`[warn] ${m}`));
     for (const issue of detection.sast.slice(0, Math.max(0, maxAdv - plan.length))) {
       const branch = sastBranch(prefix, issue);
@@ -195,7 +200,7 @@ export async function runRemediate(config: SpecGuardConfig, opts: RemediateOpts 
         changeType: 'code',
         risk: { score: 20, level: 'low', factors: ['single-file code fix'] },
         issue,
-        skip: exists ? `${exists}; skipped (idempotent re-run)` : !codeFixOn ? 'code fixes need the LLM layer (disabled for this run)' : undefined,
+        skip: exists ? `${exists}; skipped (idempotent re-run)` : !codeFixOn ? codeFixOffWhy : undefined,
       });
     }
     report.plan = plan.map((p) => ({ branch: p.branch, changeType: p.changeType, risk: p.risk, breaking: p.breaking, skip: p.skip, advisoryIds: p.advisories.map((a) => a.id), candidate: p.candidate }));
@@ -335,14 +340,20 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
     const limits = { maxFiles: cfg.maxFilesChanged ?? DEFAULT_LIMITS.maxFiles, maxLines: cfg.maxLinesChanged ?? DEFAULT_LIMITS.maxLines };
     // A fresh worktree has no node_modules or venv. A dependency fix installs as part of the fix; a code fix must
     // install first, or the patched test run fails for a reason that has nothing to do with the patch.
-    // Done before the snapshot so install churn (a lockfile touch-up) is not counted as the fix's change.
+    // The snapshot is taken BEFORE the install: an install script that edits a tracked file (other than a lockfile)
+    // fails the item. A lockfile touch-up is accepted and is not counted as the fix's change.
+    let before = snapshotTree(deps.git, wt.dir);
     if (item.changeType === 'code') {
       for (const { dir, eco } of ecos) {
         const inst = await installProject(eco, dir, deps.run, cfg);
         if (!inst.ok) c.log(`[warn] ${item.branch}: install failed for ${eco.id} in ${path.relative(root, dir) || '.'}: ${inst.output.slice(-200).trim()}`);
       }
+      const lockfiles = new Set(ecos.flatMap(({ dir, eco }) => eco.lockfiles().map((f) => path.relative(wt!.dir, path.join(dir, f)).split(path.sep).join('/'))));
+      const now = snapshotTree(deps.git, wt!.dir);
+      const touched = [...now.entries()].filter(([p, sig]) => sig.startsWith('t:') && before.get(p) !== sig && !lockfiles.has(p)).map(([p]) => p);
+      if (touched.length) throw new RemediateSetupError(`install changed tracked file(s) other than a lockfile (${touched.slice(0, 5).join(', ')}); the item is failed`);
+      before = now;
     }
-    const before = snapshotTree(deps.git, wt.dir);
     const check = () => enforce(collectChanges(deps.git, wt!.dir, before, scope, true), limits);
 
     // apply
@@ -373,7 +384,7 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
 
     const redetect = async (): Promise<Advisory[]> => {
       if (item.changeType === 'code') {
-        const after = await (deps.sast ?? ((d: string) => sast.run(d)))(projectDir);
+        const after = await (deps.sast ?? ((d: string) => sast.run(d, undefined, { disableNosem: true })))(projectDir);
         return after.findings.map((f) => pseudoAdvisory({ kind: 'sast', ruleId: f.ruleId, path: path.relative(wt!.dir, path.resolve(projectDir, f.path.replace(/^\/src\//, ''))).split(path.sep).join('/'), message: f.message, severity: ((): Severity => (f.severity?.toUpperCase() === 'ERROR' ? 'high' : f.severity?.toUpperCase() === 'WARNING' ? 'moderate' : 'low'))() }));
       }
       const det = await detectDependencyAdvisories(projectDir, { run: deps.run, useOsv: cfg.osv });
@@ -420,6 +431,16 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
     cs = collectChanges(deps.git, wt.dir, before, scope, true);
     enforce(cs, limits);
 
+    if (item.changeType === 'code') {
+      const markers = addedSuppressionMarkers(deps.git, wt.dir);
+      if (markers.length) {
+        out.verdict = {
+          ...out.verdict,
+          verdict: 'CHANGED',
+          reasons: [...out.verdict.reasons, { kind: 'suppression-marker', level: 'changed', detail: `the fix adds a suppression marker instead of removing the finding: ${markers.slice(0, 3).join('; ')}` }],
+        };
+      }
+    }
     rep.verdict = out.verdict.verdict;
     rep.verdictDetail = out.verdict;
     rep.baseline = c.baseline.summary;

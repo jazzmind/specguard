@@ -3,10 +3,11 @@
  *
  * Spec: specs/capabilities/security-and-remediation.md
  */
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 
 import type { Advisory, Candidate } from '../advisory.js';
 import { withoutFixerSecrets } from '../fixer-trust.js';
+import { sanitizedEnv, untrustedRepoMode } from '../untrusted-repo.js';
 
 export type EcosystemId = 'npm' | 'pnpm' | 'yarn' | 'pip' | 'poetry' | 'uv' | 'go' | 'cargo' | 'maven' | 'gradle';
 
@@ -38,9 +39,18 @@ export const defaultRunner: CommandRunner = (cmd, args, opts) =>
       settled = true;
       resolve(r);
     };
-    let child;
+    let child: ChildProcess;
+    const isolated = untrustedRepoMode();
+    // Untrusted mode: allowlisted environment, own process group, group killed when the command ends.
+    const killGroup = (signal: NodeJS.Signals = 'SIGKILL'): void => {
+      try {
+        if (child.pid) process.kill(-child.pid, signal);
+      } catch {
+        /* already gone */
+      }
+    };
     try {
-      child = spawn(cmd, args, { cwd: opts.cwd, env: { ...withoutFixerSecrets(process.env), ...opts.env }, stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(cmd, args, { cwd: opts.cwd, env: isolated ? sanitizedEnv(opts.env) : { ...withoutFixerSecrets(process.env), ...opts.env }, stdio: ['ignore', 'pipe', 'pipe'], detached: isolated });
     } catch (err) {
       done({ stdout, stderr: String(err), status: null, error: 'ENOENT' });
       return;
@@ -48,17 +58,19 @@ export const defaultRunner: CommandRunner = (cmd, args, opts) =>
     const timer = opts.timeoutMs
       ? setTimeout(() => {
           child.kill('SIGKILL');
+          if (isolated) killGroup();
           done({ stdout, stderr, status: null, error: 'TIMEOUT' });
         }, opts.timeoutMs)
       : undefined;
-    child.stdout.on('data', (d) => (stdout += d));
-    child.stderr.on('data', (d) => (stderr += d));
+    child.stdout!.on('data', (d) => (stdout += d));
+    child.stderr!.on('data', (d) => (stderr += d));
     child.on('error', (err: NodeJS.ErrnoException) => {
       if (timer) clearTimeout(timer);
       done({ stdout, stderr: err.message, status: null, error: err.code === 'ENOENT' ? 'ENOENT' : err.message });
     });
     child.on('close', (code) => {
       if (timer) clearTimeout(timer);
+      if (isolated) killGroup();
       done({ stdout, stderr, status: code });
     });
   });

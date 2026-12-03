@@ -23,6 +23,7 @@ import {
 import { isDockerAvailable, runContainer } from './docker.js';
 import { getLlmRuntime } from '../core/llm-runtime.js';
 import { fixerKeyNames, WITHHELD_ENV } from '../core/fixer-trust.js';
+import { runIsolatedSync, sanitizedEnv, untrustedRepoMode } from '../core/untrusted-repo.js';
 
 export const RUNNER_IDS = ['vitest', 'jest', 'playwright', 'pytest', 'junit', 'go', 'cargo'] as const;
 export type RunnerId = (typeof RUNNER_IDS)[number];
@@ -418,6 +419,9 @@ export const testRunnerSeam = {
     command: string,
     opts: { cwd: string; env: Record<string, string>; timeoutMs: number; passEnv?: string[]; withholdEnv?: string[] },
   ): { output: string; exitCode: number; timedOut: boolean } {
+    if (untrustedRepoMode()) {
+      return runIsolatedSync(command, { cwd: opts.cwd, timeoutMs: opts.timeoutMs, env: sanitizedEnv(opts.env, opts.passEnv) });
+    }
     // The command is the project's own configured test command (a command line, like an npm script, which may use
     // pipes and `&&`), so it runs in a shell. Everything SpecGuard appends to it is quoted by `quoteArg`.
     // nosemgrep: javascript.lang.security.audit.spawn-shell-true.spawn-shell-true

@@ -229,7 +229,8 @@ describe('claude-code fixer [claude-code-fixer]', () => {
     write({ fixer: 'claude-code', claudeCode: { bin: t.bin } });
     const cfg = await loadConfig(t.root);
     expect(cfg.remediate?.fixer).toBe('claude-code');
-    expect(resolveCodeFixer(cfg, {}).toString()).toBe(llmCodeFixer(cfg).toString());
+    // the repository asked for the agent fixer and the operator did not: code fixes are skipped, not sent to the LLM fixer
+    expect(await resolveCodeFixer(cfg, {})(issue, 'x', { root: t.root })).toBeNull();
     // the operator's environment is trusted
     const before = readFileSync(path.join(t.root, 'src/app.mjs'), 'utf8');
     const out = await resolveCodeFixer(cfg, { SPECGUARD_FIXER: 'claude-code', SPECGUARD_CLAUDE_BIN: t.bin, PATH: process.env.PATH })(issue, before, { root: t.root });

@@ -7289,16 +7289,40 @@ survive retain default work`.split(/\s+/);
   }
 });
 
+// src/core/env.ts
+function realEnvOnly(env = process.env) {
+  if (env !== process.env) return env;
+  const out = { ...env };
+  for (const k of fileLoaded) delete out[k];
+  return out;
+}
+var fileLoaded;
+var init_env = __esm({
+  "src/core/env.ts"() {
+    "use strict";
+    fileLoaded = /* @__PURE__ */ new Set();
+  }
+});
+
 // src/core/fixer-trust.ts
+function configIsTrusted(config2) {
+  const via = config2.resolvedVia?.via;
+  return via !== void 0 && via !== "repo" && config2.resolvedVia?.trusted !== false;
+}
+function trustedView(config2) {
+  if (configIsTrusted(config2)) return config2;
+  return config2.trustedLayer;
+}
 function noteFixerKeyNames(config2) {
   noted.clear();
-  const n = config2.remediate?.claudeCode?.apiKeyEnv;
+  const n = trustedView(config2)?.remediate?.claudeCode?.apiKeyEnv;
   if (typeof n === "string" && ENV_NAME.test(n) && !ESSENTIAL.test(n)) noted.add(n);
 }
 var ENV_NAME, noted, ESSENTIAL;
 var init_fixer_trust = __esm({
   "src/core/fixer-trust.ts"() {
     "use strict";
+    init_env();
     ENV_NAME = /^[A-Z][A-Z0-9_]*$/;
     noted = /* @__PURE__ */ new Set();
     ESSENTIAL = /^(PATH|HOME|USER|SHELL|TMPDIR|LANG|PWD|TERM|LOGNAME)$/;
@@ -7680,14 +7704,45 @@ async function resolveExtends(configPath, raw, seen) {
   const resolvedParent = await resolveExtends(parentPath, parentRaw, seen);
   return mergeConfigs(resolvedParent, raw);
 }
+function projectBoundary(cwd) {
+  return enclosingGitRoot(cwd) ?? realPathLoose(cwd);
+}
+function allOutsideRepo(cwd, files) {
+  const top = projectBoundary(cwd);
+  return files.every((f) => {
+    const rel = path4.relative(top, realPathLoose(f));
+    return rel.startsWith("..") || path4.isAbsolute(rel);
+  });
+}
+async function trustedLayerFor(cwd, env) {
+  const explicit = env[CONFIG_ENV];
+  if (!explicit) return null;
+  const dir = configDirFromPath(explicit);
+  if (!dir) return null;
+  try {
+    const file2 = path4.join(dir, CONFIG_REL2);
+    const seen = /* @__PURE__ */ new Set([file2]);
+    const parsed = JSON.parse(await readFile(file2));
+    if (!isPlainObject(parsed)) return null;
+    const merged = await resolveExtends(file2, parsed, seen);
+    if (!allOutsideRepo(cwd, [...seen])) return null;
+    const ok = configSchema.safeParse(merged);
+    if (!ok.success) return null;
+    const data = ok.data;
+    return { llm: data.llm, remediate: data.remediate };
+  } catch {
+    return null;
+  }
+}
 async function loadConfig(cwd = process.cwd(), opts = {}) {
-  const detail = resolveConfigDirDetailed(cwd, opts.env ?? process.env);
+  const detail = resolveConfigDirDetailed(cwd, realEnvOnly(opts.env ?? process.env));
   if (detail.resolved === null) {
     throw new ConfigNotFoundError(path4.resolve(cwd), overlayMissHint(detail));
   }
   const rootDir = detail.resolved.dir;
   const configPath = path4.join(rootDir, CONFIG_REL2);
   const raw = await readFile(configPath);
+  const configFiles = /* @__PURE__ */ new Set([configPath]);
   let parsed;
   try {
     parsed = JSON.parse(raw);
@@ -7698,7 +7753,7 @@ async function loadConfig(cwd = process.cwd(), opts = {}) {
     );
   }
   if (isPlainObject(parsed)) {
-    const resolved = await resolveExtends(configPath, parsed, /* @__PURE__ */ new Set([configPath]));
+    const resolved = await resolveExtends(configPath, parsed, configFiles);
     parsed = resolved;
     const override = (opts.env ?? process.env).SPECGUARD_IDE_LLM;
     if (override) {
@@ -7721,14 +7776,18 @@ async function loadConfig(cwd = process.cwd(), opts = {}) {
   }
   const config2 = result.data;
   config2.rootDir = rootDir;
-  if (detail.resolved.via !== "repo") config2.resolvedVia = detail.resolved;
+  if (detail.resolved.via !== "repo") config2.resolvedVia = { ...detail.resolved, trusted: allOutsideRepo(cwd, [...configFiles]) };
+  else {
+    const layer = await trustedLayerFor(cwd, realEnvOnly(opts.env ?? process.env));
+    if (layer) config2.trustedLayer = layer;
+  }
   if (config2.disabledPlugins?.length && config2.plugins) {
     const off = new Set(config2.disabledPlugins);
     config2.plugins = config2.plugins.filter((e) => !off.has(typeof e === "string" ? e : e.name));
   }
   applyOutputLocations(config2);
   noteFixerKeyNames(config2);
-  configureLlm({ rootDir, llm: config2.llm });
+  configureLlm({ rootDir, llm: config2.llm, trust: { trusted: configIsTrusted(config2), layer: trustedView(config2)?.llm } });
   return config2;
 }
 var regexSource, gitRefName, gitRemoteName, notesRefName, insidePath, appSourcesSchema, appSecuritySchema, appConfigSchema, runnersSchema, llmTargetSchema, llmObjectSchema, llmSchema, triggersSchema, healSchema, matrixSchema, authProfileSchema, validateSchema, pathsSchema, featureStateSchema, claudeCodeSchema, remediateSchema, granularitySchema, testStrengthSchema, ruleSeverity, testabilityRuleId, testabilitySchema, coverageSchema, mutationSchema, proofStoreSchema, changeSchema, enforceSchema, hooksSchema, approvalsSchema, unrequestedSchema, ciSchema, configSchema, CONFIG_REL2;
@@ -7745,6 +7804,7 @@ var init_config = __esm({
     init_llm_runtime();
     init_llm_provider_ids();
     init_testability();
+    init_env();
     init_fixer_trust();
     init_overlay();
     regexSource = external_exports.string().refine(

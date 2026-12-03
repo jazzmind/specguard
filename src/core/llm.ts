@@ -47,6 +47,7 @@ import { estimateUsd, priceFor, recordUsage } from './llm-usage.js';
 import { KEYLESS_PROVIDERS } from './llm-provider-ids.js';
 import { labelHeaders, labelsFromEnv } from './gateway-labels.js';
 import { buildLanguageModel } from './llm-providers.js';
+import { apiKeyEnvFor, budgetFor, endpointFor } from './llm-endpoint-trust.js';
 import type { LlmTarget, LlmTier } from './types.js';
 
 export {
@@ -133,7 +134,9 @@ export class ReplayMissError extends SpecGuardError {
  * when the env var is unset/empty or the provider is unknown. The thrown
  * message never contains the key value.
  */
-export function resolveModel(provider: string, model: string, apiKeyEnv: string): LanguageModel {
+export function resolveModel(provider: string, model: string, apiKeyEnvIn: string, pipeline: string = currentPipeline()): LanguageModel {
+  // Under a repository's own config the endpoint and key variable come from the operator (see llm-endpoint-trust.ts).
+  const apiKeyEnv = apiKeyEnvFor(getLlmRuntime(), pipeline, provider, apiKeyEnvIn);
   const apiKey = process.env[apiKeyEnv];
 
   if (provider === 'none') throw new LlmDisabledError();
@@ -153,7 +156,7 @@ export function resolveModel(provider: string, model: string, apiKeyEnv: string)
     );
   }
 
-  return buildLanguageModel({ provider, model, apiKey, baseURL: getLlmRuntime()?.llm.baseUrl });
+  return buildLanguageModel({ provider, model, apiKey, baseURL: endpointFor(getLlmRuntime(), pipeline).baseUrl });
 }
 
 // ---------------------------------------------------------------------------
@@ -219,7 +222,7 @@ function backoffDelay(attempt: number, baseMs: number): number {
 }
 
 function checkBudget(pipeline: string, projectedInputTokens: number): void {
-  const budget = getLlmRuntime()?.llm.budget;
+  const budget = budgetFor(getLlmRuntime(), pipeline);
   if (!budget) return;
   const spent = runSpend();
   const fail = (what: string): never => {
@@ -261,7 +264,7 @@ async function attemptTarget<T>(
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     checkBudget(pipeline, projectedInputTokens);
-    const model = resolveModel(target.provider, target.model, target.apiKeyEnv ?? '');
+    const model = resolveModel(target.provider, target.model, target.apiKeyEnv ?? '', pipeline);
     try {
       const result = await exec(model, AbortSignal.timeout(timeoutMs), target);
       return { result };
@@ -443,12 +446,12 @@ async function invoke<T>(
  * Who a call is for, in the form each provider takes it. A gateway (LiteLLM) attributes spend by the OpenAI-style
  * `user` field and the `x-litellm-tags` header; Anthropic takes `metadata.user_id`.
  */
-export function scopeCallOptions(provider: string): { providerOptions?: Record<string, Record<string, unknown>>; headers?: Record<string, string> } {
+export function scopeCallOptions(provider: string, pipeline: string = currentPipeline()): { providerOptions?: Record<string, Record<string, unknown>>; headers?: Record<string, string> } {
   const scope = currentLlmScope();
   // SigV4 signs the request. Extra headers are omitted so they cannot sit outside the signature.
   if (provider === 'bedrock-iam') return {};
-  const llm = getLlmRuntime()?.llm;
-  const attribution = provider === 'bedrock-mantle' ? {} : labelHeaders({ ...labelsFromEnv(), ...currentLlmLabels() }, { prefix: llm?.labelHeaderPrefix, static: llm?.headers });
+  const endpoint = endpointFor(getLlmRuntime(), pipeline);
+  const attribution = provider === 'bedrock-mantle' ? {} : labelHeaders({ ...labelsFromEnv(), ...currentLlmLabels() }, { prefix: endpoint.labelHeaderPrefix, static: endpoint.headers });
   const gatewayHeaders = provider === 'anthropic' || provider === 'bedrock-mantle' ? attribution : { ...(scope?.tags?.length ? { 'x-litellm-tags': scope.tags.join(',') } : {}), ...attribution };
   const headers = Object.keys(gatewayHeaders).length ? { headers: gatewayHeaders } : {};
   if (provider === 'anthropic') {
@@ -505,7 +508,7 @@ export async function llmGenerateText(raw: LlmTextOpts): Promise<string> {
         maxOutputTokens: opts.maxTokens,
         temperature: opts.temperature,
         abortSignal,
-        ...(scopeCallOptions(target.provider) as object),
+        ...(scopeCallOptions(target.provider, opts.pipeline ?? currentPipeline()) as object),
       };
       const res =
         opts.images && opts.images.length > 0
@@ -552,7 +555,7 @@ export async function llmGenerateObject<T>(raw: LlmObjectOpts<T>): Promise<T> {
           maxOutputTokens,
           temperature: opts.temperature,
           abortSignal,
-          ...(scopeCallOptions(target.provider) as object),
+          ...(scopeCallOptions(target.provider, opts.pipeline ?? currentPipeline()) as object),
         };
         try {
           const res =

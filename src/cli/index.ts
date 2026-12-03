@@ -14,6 +14,7 @@ import { resolve } from 'node:path';
 
 import { keySetCommand, keyStatusCommand } from './commands/key.js';
 import { loadSpecGuardEnv } from '../core/env.js';
+import { UNTRUSTED_NOTICE, untrustedRepoMode } from '../core/untrusted-repo.js';
 
 // Load .specguard/.env before any pipeline runs, so secrets are available even when the user
 // has not exported them in their shell (the repo's file wins over the workspace's).
@@ -100,6 +101,7 @@ program
   .version(_cliVersion, '-v, --version', 'print the SpecGuard version')
   .option('--config <path>', 'path to .specguard/config.json')
   .option('--json', 'emit machine-readable JSON result to stdout (suppresses human-readable output)')
+  .option('--untrusted', 'treat the repository as hostile: ignore its install/build commands, skip install scripts, run repo code with an allowlisted environment (same as SPECGUARD_UNTRUSTED_REPO=1; a container or VM is still recommended)')
   .option('--record', 'record every real LLM response into the replay directory (see llm.replay)')
   .showHelpAfterError('(add --help for usage)')
   // Throw instead of calling process.exit directly so we control exit codes.
@@ -112,6 +114,9 @@ program.hook('preAction', (thisCommand, actionCommand) => {
   for (let c: Command | null = actionCommand; c && c.parent; c = c.parent) names.unshift(c.name());
   setDefaultPipeline(names.join('-') || undefined);
   if (thisCommand.opts<{ record?: boolean }>().record) setRecordMode(true);
+  // Set in the real process environment before any config loads: this is the operator's switch, never the repo's.
+  if (thisCommand.opts<{ untrusted?: boolean }>().untrusted) process.env.SPECGUARD_UNTRUSTED_REPO = '1';
+  if (untrustedRepoMode()) process.stderr.write(`${UNTRUSTED_NOTICE}\n`);
 });
 
 // A refused LLM call (spend cap) must surface as exit code 8 even when the pipeline

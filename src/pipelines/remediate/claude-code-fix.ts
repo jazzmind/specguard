@@ -151,7 +151,7 @@ function inline(label: string, v: string): string {
 export function claudeCodeArgs(
   cfg: ClaudeCodeFixerConfig,
   issue: SastIssue,
-  opts: { budgetUsd: number; settingSources?: boolean },
+  opts: { budgetUsd: number; settingSources?: boolean; safeMode?: boolean },
 ): string[] | null {
   const rel = issue.path.split(path.sep).join('/');
   const rule = editRule(rel);
@@ -168,6 +168,7 @@ export function claudeCodeArgs(
     '-p', prompt,
     '--bare',
     '--restricted',
+    ...(opts.safeMode ? ['--safe-mode'] : []), // all customizations off (plugins, skills, agents), when the installed CLI has the flag
     '--output-format', 'json',
     ...(c.model ? ['--model', c.model] : []),
     '--max-turns', String(c.maxTurns),
@@ -255,7 +256,7 @@ function parseResult(stdout: string): ClaudeResult | null {
 // Capability probe: the isolation flags must exist, or the agent does not run
 // ---------------------------------------------------------------------------
 
-const probes = new Map<string, Promise<{ ok: boolean; reason?: string; settingSources: boolean }>>();
+const probes = new Map<string, Promise<{ ok: boolean; reason?: string; settingSources: boolean; safeMode: boolean }>>();
 const warned = new Set<string>();
 function warn(msg: string): void {
   if (warned.has(msg)) return;
@@ -269,16 +270,16 @@ export function resetClaudeProbe(): void {
   warned.clear();
 }
 
-function probeClaude(bin: string, spawn: Spawn, env: Record<string, string>, cwd: string): Promise<{ ok: boolean; reason?: string; settingSources: boolean }> {
+function probeClaude(bin: string, spawn: Spawn, env: Record<string, string>, cwd: string): Promise<{ ok: boolean; reason?: string; settingSources: boolean; safeMode: boolean }> {
   let p = probes.get(bin);
   if (!p) {
     p = spawn(bin, ['--help'], { cwd, env, timeoutMs: 20_000, killGraceMs: 500 }).then((r) => {
       const help = r.stdout + r.stderr;
       const missing = ['--restricted', '--tools'].filter((f) => !help.includes(f));
       if (r.status !== 0 || missing.length) {
-        return { ok: false, reason: `the installed CLI does not offer ${missing.length ? missing.join(' and ') : 'a usable --help'}; upgrade Claude Code to run the agent fixer`, settingSources: false };
+        return { ok: false, reason: `the installed CLI does not offer ${missing.length ? missing.join(' and ') : 'a usable --help'}; upgrade Claude Code to run the agent fixer`, settingSources: false, safeMode: false };
       }
-      return { ok: true, settingSources: help.includes('--setting-sources') };
+      return { ok: true, settingSources: help.includes('--setting-sources'), safeMode: help.includes('--safe-mode') };
     });
     probes.set(bin, p);
   }
@@ -289,6 +290,20 @@ function probeClaude(bin: string, spawn: Spawn, env: Record<string, string>, cwd
 // The disposable copy
 // ---------------------------------------------------------------------------
 
+/** Whether `rel` (a directory under `root`) is a real directory, not a symlink; cached. */
+function plainDir(root: string, rel: string, cache: Map<string, boolean>): boolean {
+  let ok = cache.get(rel);
+  if (ok === undefined) {
+    try {
+      ok = lstatSync(path.join(root, rel)).isDirectory();
+    } catch {
+      ok = false;
+    }
+    cache.set(rel, ok);
+  }
+  return ok;
+}
+
 /** Copy the tracked regular files of `root` into `dest` (the target first); returns false when the target is not among them. */
 function copyTrackedTree(root: string, dest: string, rel: string): boolean {
   const r = realGit(['ls-files', '-z'], root);
@@ -298,11 +313,14 @@ function copyTrackedTree(root: string, dest: string, rel: string): boolean {
   let count = 0;
   let bytes = 0;
   let haveTarget = false;
+  const dirOk = new Map<string, boolean>();
   for (const f of ordered) {
     const parts = f.split('/');
     if (f !== rel && (parts.some((x) => SKIP_SEGMENTS.has(x)) || SKIP_BASENAMES.has(parts[parts.length - 1]))) continue;
     if (parts.some((x) => x === '..' || x === '') || path.isAbsolute(f)) continue;
     if (f === rel && !files.includes(rel)) continue;
+    // No symlink anywhere on the way: a tracked `a/b/c` whose `a` or `b` is a link would copy what the link points at.
+    if (!parts.slice(0, -1).every((_, i) => plainDir(root, parts.slice(0, i + 1).join('/'), dirOk))) continue;
     let st;
     try {
       st = lstatSync(path.join(root, f));
@@ -345,7 +363,7 @@ export function claudeCodeFixer(config: ClaudeCodeFixerConfig, spawn: Spawn = de
       });
       const probe = await probeClaude(bin, spawn, env, home);
       if (!probe.ok) { warn(probe.reason ?? 'capability probe failed'); return null; }
-      const args = claudeCodeArgs(c, issue, { budgetUsd, settingSources: probe.settingSources });
+      const args = claudeCodeArgs(c, issue, { budgetUsd, settingSources: probe.settingSources, safeMode: probe.safeMode });
       if (!args) return null;
 
       // The agent works in a copy; the worktree is never its working directory.

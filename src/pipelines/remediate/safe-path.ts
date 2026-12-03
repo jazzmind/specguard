@@ -4,7 +4,8 @@
  *
  * Spec: specs/capabilities/security-and-remediation.md
  */
-import { closeSync, constants, lstatSync, openSync, realpathSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { closeSync, constants, lstatSync, openSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { RemediateSetupError } from './git.js';
@@ -36,14 +37,34 @@ export function assertSafeTarget(root: string, rel: string): string {
   return abs;
 }
 
-/** Overwrite an existing regular file: re-check immediately before, and refuse to follow a symlink at open time. */
+/**
+ * Overwrite an existing regular file without following a link. The content goes to a new temp file created in the
+ * file's parent with `O_CREAT|O_EXCL|O_NOFOLLOW` (so a planted link of that name is never followed), with the target's
+ * mode, then `rename`d over the target; a symlink at the target is replaced, never written through. Node has no
+ * `openat`/`O_DIRECTORY` handle for the parent, so the parent is re-verified (`assertSafeTarget`: no link on any
+ * component, real path under the real root) immediately before the open and again before the rename; the remaining
+ * window is a parent swapped for a link between that last check and the rename, which needs the attacker to be running
+ * code in the worktree during the fix (an agent fixer runs in a separate disposable copy, see claude-code-fix.ts).
+ */
 export function writeTargetNoFollow(root: string, rel: string, content: string): void {
   const abs = assertSafeTarget(root, rel);
-  const noFollow = constants.O_NOFOLLOW ?? 0;
-  const fd = openSync(abs, constants.O_WRONLY | constants.O_TRUNC | noFollow);
+  const mode = statSync(abs).mode & 0o777;
+  const tmp = path.join(path.dirname(abs), `.${path.basename(abs)}.${randomBytes(6).toString('hex')}.sg-tmp`);
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
+  const fd = openSync(tmp, flags, mode);
   try {
     writeFileSync(fd, content);
-  } finally {
+  } catch (err) {
     closeSync(fd);
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+  closeSync(fd);
+  try {
+    assertSafeTarget(root, rel); // the target and its parents are still the same plain files and directories
+    renameSync(tmp, abs);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
   }
 }

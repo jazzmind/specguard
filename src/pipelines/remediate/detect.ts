@@ -4,7 +4,7 @@
  *
  * Spec: specs/capabilities/security-and-remediation.md
  */
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -56,16 +56,33 @@ export function relSrc(p: string): string {
   return p.replace(/^\/src\//, '').replace(/^\.\//, '');
 }
 
+/** SpecGuard's own gitleaks config: the default rules and nothing the repository adds (no allowlist, no path ignores). */
+export const GITLEAKS_CONFIG = 'title = "SpecGuard default rules"\n\n[extend]\nuseDefault = true\n';
+
+/**
+ * Secret scan with SpecGuard's own config. The repository's `.gitleaks.toml`, `.gitleaksignore` and (where the installed
+ * gitleaks supports `--ignore-gitleaks-allow`) `gitleaks:allow` comments cannot hide a finding. An older gitleaks that
+ * does not know the flag is retried without it; the diff check for suppression markers then covers the gap.
+ */
 export async function detectSecrets(dir: string, deps: Pick<RemediateDeps, 'run'>): Promise<{ issues: SecretIssue[]; warning?: string }> {
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'sg-gitleaks-'));
   const report = path.join(tmp, 'report.json');
+  const config = path.join(tmp, 'gitleaks.toml');
+  const ignore = path.join(tmp, '.gitleaksignore');
   try {
-    const res = await deps.run('gitleaks', ['detect', '--no-git', '--redact', '--source', '.', '--report-format', 'json', '--report-path', report, '--exit-code', '0'], { cwd: dir, timeoutMs: 180_000 });
+    writeFileSync(config, GITLEAKS_CONFIG);
+    writeFileSync(ignore, '');
+    const base = ['detect', '--no-git', '--redact', '--source', '.', '--config', config, '--gitleaks-ignore-path', ignore, '--report-format', 'json', '--report-path', report, '--exit-code', '0'];
+    let res = await deps.run('gitleaks', [...base, '--ignore-gitleaks-allow'], { cwd: dir, timeoutMs: 180_000 });
+    if (res.error !== 'ENOENT' && res.status !== 0 && /unknown flag|unknown shorthand/i.test(`${res.stderr}${res.stdout}`)) {
+      res = await deps.run('gitleaks', base, { cwd: dir, timeoutMs: 180_000 });
+    }
     if (res.error === 'ENOENT') return { issues: [], warning: 'gitleaks is not installed; secret scan skipped (install from https://github.com/gitleaks/gitleaks).' };
     let rows: Array<{ RuleID?: string; Description?: string; File?: string; StartLine?: number }> = [];
     try {
       rows = JSON.parse(readFileSync(report, 'utf8')) as typeof rows;
     } catch {
+      if (res.status !== 0) return { issues: [], warning: `gitleaks failed (exit ${res.status ?? 'none'}): ${`${res.stderr}${res.stdout}`.trim().slice(0, 160)}; secret scan skipped.` };
       rows = [];
     }
     // The matched secret is never copied into the report.
@@ -109,7 +126,7 @@ export async function detect(config: SpecGuardConfig, root: string, deps: Remedi
   const sastIssues: SastIssue[] = [];
   if (opts.useSemgrep !== false && !opts.advisory) {
     for (const dir of dirs) {
-      const res = await (deps.sast ?? ((d: string) => sast.run(d)))(dir);
+      const res = await (deps.sast ?? ((d: string) => sast.run(d, undefined, { disableNosem: true })))(dir);
       if (!res.ok) {
         warnings.push('semgrep did not run (Docker/Semgrep unavailable); SAST findings skipped.');
         break;

@@ -90,7 +90,7 @@ describe('agent fixer trusted config [agent-fixer-trusted-config]', () => {
 describe('the agent fixer key is withheld from repository code [withhold-fixer-key]', () => {
   // [claims: capabilities/security-and-remediation#withhold-fixer-key]
   it('test commands and ecosystem commands do not inherit the configured or env-named fixer key', async () => {
-    noteFixerKeyNames({ remediate: { claudeCode: { apiKeyEnv: 'CFG_GATEWAY_KEY' } } } as never);
+    noteFixerKeyNames({ resolvedVia: { dir: '/x', via: 'overlay' }, remediate: { claudeCode: { apiKeyEnv: 'CFG_GATEWAY_KEY' } } } as never);
     const base = { PATH: '/bin', CFG_GATEWAY_KEY: 'a', ENV_KEY: 'b', SPECGUARD_CLAUDE_API_KEY_ENV: 'ENV_KEY', ANTHROPIC_API_KEY: 'c', KEEP: 'k' } as NodeJS.ProcessEnv;
     expect(fixerKeyNames(base)).toEqual(expect.arrayContaining(['CFG_GATEWAY_KEY', 'ENV_KEY']));
     const out = testEnv(base, {});

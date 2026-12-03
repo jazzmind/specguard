@@ -81,6 +81,7 @@ history:
   - 2026-11-11-model-calls-can-use-cursor-xai-bedrock-i
   - 2026-12-03-gateway-call-labels
   - 2026-12-03-harden-the-agent-fixer-untrusted-reposit
+  - 2026-12-03-second-hardening-pass-env-files-in-repo
 ---
 
 # Platform Foundation
@@ -101,7 +102,7 @@ Platform Foundation is the shared engine underneath every other capability. It f
 
 ## Requirements
 - [ ] For activity logs that Git does not track, persistence honors an existing ignore rule or adds a literal, project-specific rule to Git's local `info/exclude`, including nested folders, symlinked paths and linked worktrees, without editing versioned files or the Git index; repeated appends after commits leave an otherwise clean repository clean, exclusions are idempotent, and a failure to establish an ignore rule skips optional persistence rather than creating an unignored file <!-- claim: activity-log-git-clean -->
-- [ ] Configuration is found by searching upward from the working directory for `.specguard/config.json`, stopping at the repository boundary so a repo without its own config never inherits a parent repo's; no config, and no overlay covering the directory, yields a not-found error that names the search start and suggests `specguard init` <!-- claim: config-discovery -->
+- [ ] Configuration is found by searching upward from the working directory for `.specguard/config.json`, stopping at the repository boundary so a repo without its own config never inherits a parent repo's; `loadConfig` also records whether the config found through `SPECGUARD_CONFIG` or an overlay lies outside the project's git toplevel (`resolvedVia.trusted`; see `config-trust-outside-repo` in security-and-remediation), and the `.env` files it loads may never set `SPECGUARD_*`, endpoint, loader or credential-routing variables (`env-file-trust`); no config, and no overlay covering the directory, yields a not-found error that names the search start and suggests `specguard init` <!-- claim: config-discovery -->
 - [ ] Configuration is validated against one schema: invalid JSON or an invalid field fails with a readable invalid-config error, unknown keys and `_comment` are tolerated, and the directory that holds `.specguard/` is exposed to every pipeline as the root <!-- claim: config-validation -->
 - [ ] An editor may pass non-secret AI settings to its child CLI through `SPECGUARD_IDE_LLM`: only provider, model, key environment-variable name and endpoint override the project AI settings, after extends and before normal schema validation. Project paths, budgets and other settings are retained and no project file is rewritten; an omitted endpoint clears a previous provider endpoint. Child CLI environments omit inactive or unset endpoint variables instead of supplying empty strings, so SDK initialization cannot prevent overlay discovery or plugin listing. Malformed JSON and invalid fields fail as invalid configuration. <!-- claim: config-editor-ai-defaults -->
 - [ ] A config may extend exactly one other config by explicit path (file or directory) and nothing else is inherited: keys merge one level deep, a child's `apps` and arrays replace the parent's, and a cycle or missing target is an invalid-config error <!-- claim: config-extends -->

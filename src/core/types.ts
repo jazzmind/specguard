@@ -971,6 +971,11 @@ export interface SpecGuardConfig {
   rootDir?: string;
   /** How the config was found when not by the repository's own `.specguard/` (an overlay, or `SPECGUARD_CONFIG`). Absent otherwise. */
   resolvedVia?: ConfigResolution;
+  /**
+   * Operator-vouched `llm` and `remediate` settings, set when the repository's own config was used but `SPECGUARD_CONFIG`
+   * (real environment) names a config outside the repository: its security-sensitive keys are the trusted ones.
+   */
+  trustedLayer?: { llm?: LlmConfig; remediate?: RemediateConfig };
 }
 
 // ---------------------------------------------------------------------------

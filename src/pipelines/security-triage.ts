@@ -8,7 +8,6 @@
  *
  * Spec: specs/capabilities/security-and-remediation.md
  */
-import path from 'node:path';
 import { z } from 'zod';
 
 import { AgentWorkPendingError } from '../core/agent-work.js';
@@ -21,6 +20,7 @@ import { canTransition, severityRank, type PlanItem, type PlanSeverity } from '.
 import type { PipelineResult, SpecGuardConfig } from '../core/types.js';
 import { emptyResult } from '../core/types.js';
 import { untrusted, withUntrustedNotice } from '../core/untrusted.js';
+import { assertSafeTarget } from './remediate/safe-path.js';
 import { planStoreFor, readPlan } from './security-plan.js';
 
 /** Lines of source shown on each side of the finding line, and the cap on the characters sent. */
@@ -85,11 +85,18 @@ export function isTriagedFixable(item: PlanItem): boolean {
   return item.triage?.verdict === 'true-positive' && item.triage.fixable === true;
 }
 
+/**
+ * Source around a finding, read only through `assertSafeTarget`: a path with a symbolic link in it, or that resolves
+ * outside the repository, is never read (a committed link to a credential file must not reach the model).
+ */
 async function sourceAround(root: string, file: string | undefined, line: number | undefined): Promise<string | undefined> {
   if (!file) return undefined;
-  const abs = path.resolve(root, file);
-  const rel = path.relative(root, abs);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) return undefined;
+  let abs: string;
+  try {
+    abs = assertSafeTarget(root, file);
+  } catch {
+    return undefined;
+  }
   if (!(await fileExists(abs))) return undefined;
   return contextWindow(await readFile(abs), line);
 }

@@ -47,6 +47,7 @@ import { withLayerComment } from '../core/test-layers.js';
 import { claimsBlock } from './forward-generate.js';
 import { parseSpecContent, loadAllSpecs, extractSection } from '../core/spec-parser.js';
 import { llmGenerateText } from '../core/llm.js';
+import { untrustedRepoMode } from '../core/fixer-trust.js';
 import { normalizeCwe, normalizeOwasp } from '../core/finding-taxonomy.js';
 import { resolveProfile, type LanguageProfile } from '../core/language-profiles.js';
 import { runContainer } from '../adapters/docker.js';
@@ -242,9 +243,10 @@ function stripFences(text: string): string {
  * unavailable, or the invocation fails, it returns `{ findings: [], ok: false }`.
  */
 export const sast = {
-  async run(targetDir: string, rulesDir?: string): Promise<SastResult> {
+  async run(targetDir: string, rulesDir?: string, opts: { disableNosem?: boolean } = {}): Promise<SastResult> {
     try {
-      const args: string[] = ['semgrep', '--json'];
+      // `--disable-nosem`: a `nosemgrep` comment in the (untrusted) repository must not hide a finding from a re-scan.
+      const args: string[] = ['semgrep', '--json', ...(opts.disableNosem ? ['--disable-nosem'] : [])];
       if (rulesDir) {
         args.push('--config', '/rules', '--config', 'p/owasp-top-ten');
       } else {
@@ -347,7 +349,7 @@ export async function runSecurity(
     if (cached) return cached;
     let res: SastResult;
     try {
-      res = await sast.run(repoAbs, rulesDir);
+      res = await sast.run(repoAbs, rulesDir, { disableNosem: untrustedRepoMode() });
     } catch {
       res = { findings: [], ok: false };
     }
