@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // The LLM chokepoint is mocked per pipeline name: summarize, cluster, spec-draft.
 vi.mock('../../src/core/llm.js', () => ({ llmGenerateObject: vi.fn(), llmGenerateText: vi.fn(), resolveTargets: vi.fn(() => [{ model: 'm' }]), usesHostAgent: vi.fn(() => false) }));
 
+import { fileLimits } from '../../src/pipelines/spec-synth.js';
 import { loadConfig } from '../../src/core/config.js';
 import { llmGenerateObject } from '../../src/core/llm.js';
 import { buildSpecGraph } from '../../src/core/spec-graph.js';
@@ -459,6 +460,56 @@ describe('spec draft file limits [limits]', () => {
   });
 });
 
+describe('spec draft file limits, edge cases [limits-edge]', () => {
+  let stand: ReturnType<typeof installStandIn>;
+  beforeEach(() => {
+    stand = installStandIn(mocked);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#file-send-limits]
+  it('sends only the first piece of a large file when maxPiecesPerFile is 1, never the whole file [one-piece]', async () => {
+    repo = freshRepo({ granularity: { maxPiecesPerFile: 1 } });
+    repo.write('src/app/huge.ts', Array.from({ length: 30 }, (_, i) => fn(`f${i}`)).join(''));
+    expect(readFileSync(path.join(repo.dir, 'src/app/huge.ts'), 'utf8').length).toBeGreaterThan(200_000);
+    await runSpecDraft(await loadConfig(repo.dir), { yes: true });
+    const sent = stand.prompts('summarize');
+    expect(sent.filter((p) => p.includes('--- SOURCE START ---'))).toHaveLength(1);
+    for (const p of sent) expect(p.length).toBeLessThan(12_500);
+    const synth = stand.prompts('spec-draft')[0]!;
+    expect(synth).toContain('outline of the first 1 of ');
+    expect(synth.length).toBeLessThan(40_000);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#file-send-limits]
+  it('counts bytes, not characters, against maxFileBytes, and says so in the skip line [bytes]', async () => {
+    repo = freshRepo({ granularity: { maxFileBytes: 10_000 } });
+    repo.write('src/app/main.ts', 'export const main = 1;\n');
+    repo.write('src/app/wide.ts', `export const w = "${'日'.repeat(4_000)}";\n`);
+    const lines: string[] = [];
+    await runSpecDraft(await loadConfig(repo.dir), { yes: true, onLog: (l) => lines.push(l) });
+    expect(readFileSync(path.join(repo.dir, 'src/app/wide.ts'), 'utf8').length).toBeLessThan(10_000);
+    expect(stand.prompts('summarize').some((p) => p.includes('wide.ts'))).toBe(false);
+    expect(lines.some((l) => l.startsWith('[skip] src/app/wide.ts: 12') && l.includes('bytes is over the 10000 limit'))).toBe(true);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#limit-ceilings]
+  it('lowers a configured limit above its hard ceiling and warns [ceilings]', async () => {
+    const warnings: string[] = [];
+    const config = { granularity: { maxFileBytes: 50_000_000, maxPiecesPerFile: 9_999 } } as never;
+    expect(fileLimits(config, (l) => warnings.push(l))).toEqual({ maxBytes: 5_000_000, maxPieces: 200 });
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toContain('maxFileBytes');
+    expect(fileLimits({ granularity: { maxFileBytes: 5_000_000, maxPiecesPerFile: 200 } } as never, (l) => warnings.push(l))).toEqual({ maxBytes: 5_000_000, maxPieces: 200 });
+    expect(warnings).toHaveLength(2);
+
+    repo = freshRepo({ granularity: { maxFileBytes: 50_000_000 } });
+    repo.write('src/app/main.ts', 'export const main = 1;\n');
+    const lines: string[] = [];
+    await runSpecDraft(await loadConfig(repo.dir), { yes: true, onLog: (l) => lines.push(l) });
+    expect(lines.some((l) => l.includes('granularity.maxFileBytes 50000000 is above the ceiling of 5000000'))).toBe(true);
+  });
+});
+
 describe('spec draft area bounds [areas]', () => {
   // [claims: capabilities/spec-draft-at-scale#area-bounds]
   it('folds tiny areas together and caps the number of areas [group-areas]', () => {
@@ -470,6 +521,22 @@ describe('spec draft area bounds [areas]', () => {
     expect([...bounded.values()].flat().sort()).toEqual([...rels].sort());
     const capped = groupAreas([...rels, ...Array.from({ length: 200 }, (_, i) => `lib/big${i % 5}/f${i}.ts`)], 400, { maxAreas: 4 });
     expect(capped.size).toBeLessThanOrEqual(4);
+  });
+
+  // [claims: capabilities/spec-draft-at-scale#area-bounds]
+  it('stops merging areas before one would hold more than the level threshold of files [merge-limit]', async () => {
+    const rels = Array.from({ length: 1_200 }, (_, i) => `src/a${i % 10}/d${Math.floor(i / 10) % 10}/f${i}.ts`);
+    const areas = groupAreas(rels, 400, { maxAreas: 2 });
+    expect(areas.size).toBe(5);
+    for (const members of areas.values()) expect(members.length).toBeLessThanOrEqual(400);
+
+    const stand = installStandIn(mocked);
+    repo = freshRepo({ granularity: { target: [1, 1] } });
+    spread(repo, 1_200, 10, 10);
+    await runSpecDraft(await loadConfig(repo.dir), {});
+    const areaCalls = stand.prompts('cluster').filter((p) => !p.includes('Area results:'));
+    expect(areaCalls.length).toBeGreaterThanOrEqual(5);
+    for (const p of areaCalls) expect((p.match(/^src\/\S+\.ts — /gm) ?? []).length).toBeLessThanOrEqual(400);
   });
 
   // [claims: capabilities/spec-draft-at-scale#area-bounds]

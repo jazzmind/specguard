@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { z } from 'zod';
 
-import { fileExists, readFile } from './reader.js';
+import { fileExists, fileSize, readFile } from './reader.js';
 import { SpecMapSchema } from './spec-map.js';
 import { writeFile } from './writer.js';
 
@@ -46,9 +46,14 @@ export function freshProgress(inventoryHash: string, guidance: string, settings 
 export const hashValue = (value: unknown): string => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex').slice(0, 16);
 
 /** Hash of what the draft is made from. A file renamed, added, removed or edited gives a different hash. */
-export async function inventoryHashOf(files: Array<{ rel: string; abs: string }>): Promise<string> {
+export async function inventoryHashOf(files: Array<{ rel: string; abs: string }>, maxBytes = Number.POSITIVE_INFINITY): Promise<string> {
   const hash = createHash('sha256');
-  for (const f of files) hash.update(`${f.rel}\0${createHash('sha256').update(await readFile(f.abs)).digest('hex')}\n`);
+  for (const f of files) {
+    // A file over the size limit is never loaded: its size stands for it, since the draft does not read it either.
+    const size = await fileSize(f.abs);
+    const content = size > maxBytes ? `oversize:${size}` : createHash('sha256').update(await readFile(f.abs)).digest('hex');
+    hash.update(`${f.rel}\0${content}\n`);
+  }
   return hash.digest('hex').slice(0, 16);
 }
 

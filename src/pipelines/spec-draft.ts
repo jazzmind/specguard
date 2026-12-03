@@ -150,7 +150,7 @@ export async function proposeSpecMap(
  * Group files into areas by top directory. An area with more files than `limit` is split by its next directory down,
  * so a repository whose code all sits under `src/` is still divided. With `minSize`, areas smaller than that are folded
  * together (neighbours in path order, at most `limit` files in each) into `(other)` areas; with `maxAreas`, the smallest
- * areas are merged until no more than that many remain, so the number of clustering calls stays bounded.
+ * areas are merged until no more than that many remain, so the number of clustering calls stays bounded, but never into an area of more than `limit` files.
  */
 export function groupAreas(rels: string[], limit: number, bounds: { minSize?: number; maxAreas?: number } = {}): Map<string, string[]> {
   const out = new Map<string, string[]>();
@@ -182,6 +182,8 @@ export function groupAreas(rels: string[], limit: number, bounds: { minSize?: nu
   const maxAreas = bounds.maxAreas ?? Number.POSITIVE_INFINITY;
   for (let n = 1; out.size > maxAreas && out.size > 1; n += 1) {
     const [a, b] = [...out].sort(([ka, ma], [kb, mb]) => ma.length - mb.length || ka.localeCompare(kb));
+    // More areas are better than one area too large to cluster in one call.
+    if (a![1].length + b![1].length > limit) break;
     out.delete(a![0]);
     out.delete(b![0]);
     out.set(`(merged ${n})`, [...a![1], ...b![1]].sort());
@@ -302,9 +304,10 @@ async function draft(config: SpecGuardConfig, opts: SpecDraftOpts, result: Pipel
   // What an earlier run finished counts only for the same sources and the same steer, and not after `--restart`
   // or once that run finished everything: then this is a new draft.
   const guidance = opts.guidance?.trim() ?? '';
-  const inventoryHash = await inventoryHashOf(files);
+  const limits = fileLimits(config, log);
+  const inventoryHash = await inventoryHashOf(files, limits.maxBytes);
   // The settings count too: another target, threshold, file limit or model is a different draft.
-  const settings = hashValue({ target, levelThreshold: levelThresholdOf(config.granularity), maxCapabilities: config.granularity?.maxCapabilities ?? null, limits: fileLimits(config), provider: config.llm.provider, model: config.llm.model });
+  const settings = hashValue({ target, levelThreshold: levelThresholdOf(config.granularity), maxCapabilities: config.granularity?.maxCapabilities ?? null, limits, provider: config.llm.provider, model: config.llm.model });
   const earlier = opts.restart ? null : await readProgress(root);
   const progress =
     earlier && earlier.inventoryHash === inventoryHash && earlier.guidance === guidance && earlier.settings === settings && !earlier.systemWritten

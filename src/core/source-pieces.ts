@@ -12,12 +12,21 @@ import path from 'node:path';
 export const MAX_FILE_CHARS = 12_000;
 /** Most pieces of one file that are summarised; the rest are left out and the summary says so. */
 export const MAX_PIECES_PER_FILE = 40;
-/** Largest file, in characters, that is summarised at all; a larger one is skipped. */
+/** Largest file, in bytes, that is summarised at all; a larger one is skipped. */
 export const MAX_FILE_BYTES = 1_000_000;
+/** Hard ceilings on the configurable limits: a configured value above one is lowered to it. */
+export const MAX_FILE_BYTES_CEILING = 5_000_000;
+export const MAX_PIECES_CEILING = 200;
 
-/** Why a file is not sent to a model, or `undefined` when it may be: too large, or binary (a NUL byte in the first 8 KB). */
+/** Why a file of `bytes` bytes is not sent to a model, checked from its size before it is read; `undefined` when it may be. */
+export function oversizeReason(bytes: number, maxBytes = MAX_FILE_BYTES): string | undefined {
+  return bytes > maxBytes ? `${bytes} bytes is over the ${maxBytes} limit` : undefined;
+}
+
+/** Why a file is not sent to a model, or `undefined` when it may be: too large in bytes, or binary (a NUL byte in the first 8 KB). */
 export function skipReason(text: string, maxBytes = MAX_FILE_BYTES): string | undefined {
-  if (text.length > maxBytes) return `${text.length} characters is over the ${maxBytes} limit`;
+  const size = oversizeReason(Buffer.byteLength(text), maxBytes);
+  if (size) return size;
   if (text.slice(0, 8192).includes('\0')) return 'looks binary';
   return undefined;
 }

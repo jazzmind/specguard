@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { skipReason, splitIntoPieces } from '../../src/core/source-pieces.js';
+import { oversizeReason, skipReason, splitIntoPieces } from '../../src/core/source-pieces.js';
 
 const sigs = (file: string, text: string, cap: number): string[] => splitIntoPieces(file, text, cap).map((p) => p.signature);
 const joined = (file: string, text: string, cap: number): string => splitIntoPieces(file, text, cap).map((p) => p.text).join('');
@@ -126,7 +126,11 @@ describe('source pieces [source-pieces]', () => {
   // [claims: capabilities/spec-draft-at-scale#file-send-limits]
   it('skips a file over the size ceiling and a file with a NUL byte in its first 8 KB [skip-reason]', () => {
     expect(skipReason('small\n')).toBeUndefined();
-    expect(skipReason('x'.repeat(2_000), 1_000)).toContain('over the 1000 limit');
+    expect(skipReason('x'.repeat(2_000), 1_000)).toContain('bytes is over the 1000 limit');
+    // The limit counts bytes: 600 three-byte characters are 1,800 bytes.
+    expect(skipReason('日'.repeat(600), 1_000)).toContain('1800 bytes');
+    expect(oversizeReason(1_001, 1_000)).toContain('1001 bytes');
+    expect(oversizeReason(1_000, 1_000)).toBeUndefined();
     expect(skipReason(`ab\0cd${'x'.repeat(100)}`)).toBe('looks binary');
     expect(skipReason(`${'x'.repeat(9_000)}\0`)).toBeUndefined();
   });

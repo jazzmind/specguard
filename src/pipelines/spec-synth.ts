@@ -15,8 +15,8 @@ import { z } from 'zod';
 
 import { AgentWorkPendingError, pendingThisRun } from '../core/agent-work.js';
 import { llmGenerateObject, resolveTargets, usesHostAgent } from '../core/llm.js';
-import { fileExists, readFile } from '../core/reader.js';
-import { splitIntoPieces, skipReason, MAX_FILE_CHARS, MAX_FILE_BYTES, MAX_PIECES_PER_FILE, type SourcePiece } from '../core/source-pieces.js';
+import { fileExists, fileSize, readFile } from '../core/reader.js';
+import { splitIntoPieces, skipReason, oversizeReason, MAX_FILE_CHARS, MAX_FILE_BYTES, MAX_FILE_BYTES_CEILING, MAX_PIECES_CEILING, MAX_PIECES_PER_FILE, type SourcePiece } from '../core/source-pieces.js';
 import type { CallTally } from '../core/spec-draft-progress.js';
 import { expandAppGlobs } from '../core/spec-key.js';
 import type { CapabilityPlanT } from '../core/spec-map.js';
@@ -95,10 +95,21 @@ const SUMMARY_SYSTEM =
   'Say what functionality it provides to users or other parts of the system, ' +
   'not how it is implemented. Do not invent behaviour that is not in the file.';
 
-/** The configured limits on what one file may send: its size, and how many pieces of it are summarised. */
-export function fileLimits(config: SpecGuardConfig): { maxBytes: number; maxPieces: number } {
-  const whole = (n: unknown, fallback: number): number => (typeof n === 'number' && Number.isInteger(n) && n >= 1 ? n : fallback);
-  return { maxBytes: whole(config.granularity?.maxFileBytes, MAX_FILE_BYTES), maxPieces: whole(config.granularity?.maxPiecesPerFile, MAX_PIECES_PER_FILE) };
+/**
+ * The configured limits on what one file may send: its size in bytes, and how many pieces of it are summarised.
+ * A value above the hard ceiling (5,000,000 bytes, 200 pieces) is lowered to it, with a warning when `warn` is given.
+ */
+export function fileLimits(config: SpecGuardConfig, warn?: (line: string) => void): { maxBytes: number; maxPieces: number } {
+  const limit = (name: 'maxFileBytes' | 'maxPiecesPerFile', fallback: number, ceiling: number): number => {
+    const n = config.granularity?.[name];
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1) return fallback;
+    if (n > ceiling) {
+      warn?.(`[warn] granularity.${name} ${n} is above the ceiling of ${ceiling}; using ${ceiling}`);
+      return ceiling;
+    }
+    return n;
+  };
+  return { maxBytes: limit('maxFileBytes', MAX_FILE_BYTES, MAX_FILE_BYTES_CEILING), maxPieces: limit('maxPiecesPerFile', MAX_PIECES_PER_FILE, MAX_PIECES_CEILING) };
 }
 
 /** What a cached summary is valid for: the prompt and the model that wrote it. */
@@ -249,10 +260,12 @@ export async function summarizeFiles(
   const pieceUnits: Unit[] = [];
   const composed: Array<{ file: SourceFile; pieces: SourcePiece[]; ids: string[]; keys: string[]; omitted: number }> = [];
   const single = new Map<string, string>();
-  const limits = fileLimits(config);
+  const limits = fileLimits(config, opts.onLog);
   for (const file of files) {
-    const text = await readFile(file.abs);
-    const skipped = skipReason(text, limits.maxBytes);
+    // The size is checked before the file is read, so a huge file is never loaded.
+    const tooBig = oversizeReason(await fileSize(file.abs), limits.maxBytes);
+    const text = tooBig ? '' : await readFile(file.abs);
+    const skipped = tooBig ?? skipReason(text, limits.maxBytes);
     if (skipped) {
       opts.onLog?.(`[skip] ${file.rel}: ${skipped}; not summarised`);
       continue;
@@ -261,7 +274,7 @@ export async function summarizeFiles(
     const pieces = all.slice(0, limits.maxPieces);
     const omitted = all.length - pieces.length;
     if (omitted > 0) opts.onLog?.(`[warn] ${file.rel}: ${all.length} parts; only the first ${pieces.length} are summarised`);
-    if (pieces.length === 1) {
+    if (all.length === 1) {
       pieceUnits.push({ id: file.rel, key: pieceKey(stamp, text), body: text, prompt: `File: ${file.rel}\n\n--- SOURCE START ---\n${text}\n--- SOURCE END ---` });
       single.set(file.rel, file.rel);
       continue;
@@ -319,8 +332,12 @@ export async function summarizeFiles(
  * An outline of a file too long to show: one line per piece with where it starts, its declaration and its summary.
  * Stands in for the file's first characters, which would leave out everything past them.
  */
-export function renderOutline(size: number, pieces: SourcePiece[], summaries: Record<string, string>, stamp: string): string {
-  const lines: string[] = [`(outline of ${pieces.length} parts of a file of ${size} characters)`];
+export function renderOutline(size: number, pieces: SourcePiece[], summaries: Record<string, string>, stamp: string, totalParts = pieces.length): string {
+  const lines: string[] = [
+    totalParts > pieces.length
+      ? `(outline of the first ${pieces.length} of ${totalParts} parts of a file of ${size} characters; the later parts are not shown)`
+      : `(outline of ${pieces.length} parts of a file of ${size} characters)`,
+  ];
   let used = lines[0]!.length;
   for (const [i, p] of pieces.entries()) {
     const summary = summaries[pieceKey(stamp, p.text)];
@@ -399,13 +416,16 @@ export async function synthesizeCapability(config: SpecGuardConfig, input: Synth
   let cache: Record<string, string> | undefined;
   const stamp = summaryStamp(config);
   for (const f of input.ownedFiles) {
-    const text = await readFile(f.abs);
-    const skipped = skipReason(text, fileLimits(config).maxBytes);
+    const limits = fileLimits(config);
+    const tooBig = oversizeReason(await fileSize(f.abs), limits.maxBytes);
+    const text = tooBig ? '' : await readFile(f.abs);
+    const skipped = tooBig ?? skipReason(text, limits.maxBytes);
     if (skipped) {
       shown[f.rel] = `(not shown: ${skipped})`;
     } else if (text.length > MAX_FILE_CHARS) {
       cache ??= await readSummaryCache(rootOf(config));
-      shown[f.rel] = renderOutline(text.length, splitIntoPieces(f.rel, text).slice(0, fileLimits(config).maxPieces), cache, stamp);
+      const all = splitIntoPieces(f.rel, text);
+      shown[f.rel] = renderOutline(text.length, all.slice(0, limits.maxPieces), cache, stamp, all.length);
     } else shown[f.rel] = text;
     sizes[f.rel] = shown[f.rel]!.length;
   }
