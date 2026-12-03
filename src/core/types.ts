@@ -1011,6 +1011,8 @@ export interface PipelineResult {
   /** The proof statement, set by `check` (see `src/core/proof-statement.ts`). */
   statement?: SystemStatement;
   /** Structured publish output (`publish --check`, `publish --evidence`, `workspace publish --check`), for `--json` consumers such as the VS Code extension. */
+  /** Structured output of `security plan diff`, for `--json` consumers. */
+  planDiff?: import('../pipelines/security-plan.js').PlanDiffReport;
   publish?: import('./publish-contract.js').PublishCheck | import('./publish-contract.js').WorkspacePublishCheck | { runs: import('./publish-contract.js').RunRecord[] };
 }
 

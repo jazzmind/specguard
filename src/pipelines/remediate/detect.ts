@@ -44,7 +44,7 @@ export function projectDirs(config: SpecGuardConfig, root: string, app?: string)
   return [...dirs];
 }
 
-function semgrepSeverity(s: string | undefined): Severity {
+export function semgrepSeverity(s: string | undefined): Severity {
   const v = (s ?? '').toUpperCase();
   if (v === 'ERROR') return 'high';
   if (v === 'WARNING') return 'moderate';
@@ -52,7 +52,7 @@ function semgrepSeverity(s: string | undefined): Severity {
   return normalizeSeverity(s);
 }
 
-function relSrc(p: string): string {
+export function relSrc(p: string): string {
   return p.replace(/^\/src\//, '').replace(/^\.\//, '');
 }
 

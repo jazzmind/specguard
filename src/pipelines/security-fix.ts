@@ -10,7 +10,7 @@
  */
 import type { Severity } from '../core/advisory.js';
 import { ExitCode } from '../core/exit-codes.js';
-import { canTransition, type ItemStatus, type PlanItem, type RemediationPlan } from '../core/remediation-schema.js';
+import { canTransition, type FixEvidence, type ItemStatus, type PlanItem, type RemediationPlan } from '../core/remediation-schema.js';
 import type { PipelineResult, SpecGuardConfig } from '../core/types.js';
 import { emptyResult } from '../core/types.js';
 import { findingIdsByKey, linkKeyForPlanItem } from './remediate/finding-links.js';
@@ -27,7 +27,7 @@ import { planStoreFor, readPlan } from './security-plan.js';
 async function applyMoves(
   config: SpecGuardConfig,
   planId: string,
-  moves: Array<{ id: string; expect: ItemStatus; to: ItemStatus; note: string }>,
+  moves: Array<{ id: string; expect: ItemStatus; to: ItemStatus; note: string; evidence?: FixEvidence; then?: { to: ItemStatus; note: string } }>,
   log: (line: string) => void,
 ): Promise<void> {
   const updated = await planStoreFor(config).update(planId, (current) => {
@@ -38,7 +38,8 @@ async function applyMoves(
         log(`[note] ${item.id} was moved to ${item.status} while the fix ran; left as is (${m.note})`);
         continue;
       }
-      move(item, m.to, m.note);
+      move(item, m.to, m.note, m.evidence);
+      if (m.then) move(item, m.then.to, m.then.note, m.evidence);
     }
   });
   if (updated === null) throw new Error(`plan ${planId} can no longer be read; its items were not updated`);
@@ -52,6 +53,8 @@ export interface SecurityFixOpts {
   pr?: boolean;
   dryRun?: boolean;
   noLlm?: boolean;
+  /** Move a fixed item to `verified` when the evidence supports it: PRESERVED, target gone, nothing new, tests selected. */
+  verify?: boolean;
   allowMajor?: boolean;
   ledger?: string;
   app?: string;
@@ -84,11 +87,29 @@ function originUrl(git: Exec, cwd: string): string | undefined {
 
 const advisorySeverity = (s: PlanItem['severity']): Severity => (s === 'info' ? 'low' : s);
 
-function move(item: PlanItem, to: ItemStatus, note: string): void {
+function move(item: PlanItem, to: ItemStatus, note: string, evidence?: FixEvidence): void {
   if (!canTransition(item.status, to)) return;
   // The note matters even when the status does not change: it is how a tracker learns the branch and the verdict.
-  item.statusHistory.push({ status: to, at: new Date().toISOString(), by: 'specguard', note });
+  item.statusHistory.push({ status: to, at: new Date().toISOString(), by: 'specguard', note, ...(evidence ? { evidence } : {}) });
   item.status = to;
+}
+
+/**
+ * Why a PRESERVED fix is not yet `verified`, or undefined when the evidence supports it. Verified needs the
+ * target finding gone, no new finding (secrets included), the behaviour verdict PRESERVED and at least one test
+ * selected for the change, so "no tests ran" can never read as "nothing broke".
+ */
+export function unverifiedBecause(hit: ItemReport, evidence: FixEvidence | undefined): string | undefined {
+  if (hit.verdict !== 'PRESERVED') return `verdict is ${hit.verdict ?? 'unknown'}`;
+  if (!evidence) return 'no finding re-scan evidence was produced';
+  const d = evidence.findingDelta;
+  const isCode = hit.advisoryIds.some((id) => id.startsWith('semgrep:'));
+  const missing = (isCode ? ['semgrep', 'gitleaks'] : ['advisory']).filter((x) => !d.detectorsRun.includes(x));
+  if (missing.length) return `${missing.join(' and ')} did not run on the patched tree, so its silence proves nothing`;
+  if (!d.targetGone) return 'the target finding was not confirmed gone (the detector may not have run on the patched tree)';
+  if (d.newFindings.length > 0) return `${d.newFindings.length} new finding(s) appeared`;
+  if (hit.selectedTests.total < 1) return 'no test was selected for this change';
+  return undefined;
 }
 
 export async function runSecurityFix(
@@ -177,12 +198,14 @@ export async function runSecurityFix(
   for (const m of run.messages) if (!opts.onLog) result.messages.push(m);
 
   const reports: ItemReport[] = run.report?.results ?? [];
-  const moves: Array<{ id: string; expect: ItemStatus; to: ItemStatus; note: string }> = [];
+  const moves: Array<{ id: string; expect: ItemStatus; to: ItemStatus; note: string; evidence?: FixEvidence; then?: { to: ItemStatus; note: string } }> = [];
   for (const item of selected) {
     const id = remediationId(item);
     const hit = reports.find((r) => id !== undefined && r.advisoryIds.includes(id));
     let note: string;
     let to: ItemStatus;
+    let evidence: FixEvidence | undefined;
+    let then: { to: ItemStatus; note: string } | undefined;
     if (!hit) {
       to = 'open';
       note = 'not attempted in this run (outside the advisory limit, below the threshold, or not detected)';
@@ -195,16 +218,33 @@ export async function runSecurityFix(
     } else if (hit.verdict === 'PRESERVED') {
       to = 'fixed';
       note = `branch ${hit.branch}${hit.pr?.url ? ` (${hit.pr.url})` : ''}; behaviour preserved`;
+      if (hit.findingDelta) {
+        evidence = {
+          runId: run.report?.runId ?? '',
+          branch: hit.branch,
+          ...(hit.commit ? { commit: hit.commit } : {}),
+          verdict: hit.verdict,
+          ...(hit.baseline ? { testsBefore: hit.baseline.total } : {}),
+          ...(hit.patched ? { testsAfter: hit.patched.total } : {}),
+          findingDelta: hit.findingDelta,
+          report: run.reportPath ?? '',
+        };
+      }
+      if (opts.verify) {
+        const why = unverifiedBecause(hit, evidence);
+        if (why) note += `; not verified: ${why}`;
+        else then = { to: 'verified', note: `verified: target finding gone, no new findings (detectors: ${evidence!.findingDelta.detectorsRun.join(', ')}), ${hit.selectedTests.total} test(s) selected, behaviour preserved` };
+      }
     } else {
       to = 'in-progress';
       note = `branch ${hit.branch}; verdict ${hit.verdict ?? 'unknown'}: review before merging`;
     }
-    if (!opts.dryRun) moves.push({ id: item.id, expect: 'in-progress', to, note });
+    if (!opts.dryRun) moves.push({ id: item.id, expect: 'in-progress', to, note, ...(evidence ? { evidence } : {}), ...(then ? { then } : {}) });
     result.items.push({ key: item.id, status: to === 'fixed' ? 'updated' : to === 'open' ? 'failed' : 'skipped', message: note });
     if (to === 'fixed') result.updated += 1;
     else if (to === 'open') result.failed += 1;
     else result.skipped += 1;
-    log(`${item.id}: ${to} (${note})`);
+    log(`${item.id}: ${then ? then.to : to} (${then ? then.note : note})`);
   }
   if (!opts.dryRun) await applyMoves(config, plan.id, moves, log);
   result.exitCode = run.exitCode;

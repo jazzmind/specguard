@@ -48,11 +48,36 @@ export const FindingRefSchema = z.looseObject({
   category: FindingCategorySchema.optional().describe('Weakness class and CWE/OWASP ids. Metadata only: never part of the fingerprint.'),
 });
 
+export const FindingDeltaSchema = z.looseObject({
+  targetGone: z.boolean().describe('The target finding occurs at least once less after the fix than before it (multiset count by detector, rule, path and message).'),
+  newFindings: z.array(
+    z.looseObject({
+      detector: z.string(),
+      ruleId: z.string().optional(),
+      path: z.string().optional(),
+      category: FindingCategorySchema.optional(),
+    }),
+  ).describe('Findings the fix introduced, Semgrep and secrets included. Never carries a secret value.'),
+  detectorsRun: z.array(z.string()).describe('Detectors that actually ran on the patched tree. One that was missing or failed is absent, so its silence proves nothing.'),
+});
+
+export const FixEvidenceSchema = z.looseObject({
+  runId: z.string(),
+  branch: z.string(),
+  commit: z.string().optional(),
+  verdict: z.enum(['PRESERVED', 'CHANGED', 'INCONCLUSIVE']),
+  testsBefore: z.number().int().optional().describe('Tests in the baseline run.'),
+  testsAfter: z.number().int().optional().describe('Tests in the patched full run.'),
+  findingDelta: FindingDeltaSchema,
+  report: z.string().describe('Path of the remediation evidence JSON for the run.'),
+});
+
 export const StatusChangeSchema = z.looseObject({
   status: z.enum(ITEM_STATUSES),
   at: z.string().describe('ISO 8601 timestamp.'),
   by: z.string().optional(),
   note: z.string().optional(),
+  evidence: FixEvidenceSchema.optional().describe('Set on a `fixed` change made by `security fix`: why the fix can be trusted.'),
 });
 
 export const PlanItemSchema = z.looseObject({
@@ -89,6 +114,8 @@ export const RemediationPlanSchema = z.looseObject({
 
 export type PlanItem = z.infer<typeof PlanItemSchema>;
 export type RemediationPlan = z.infer<typeof RemediationPlanSchema>;
+export type FixEvidence = z.infer<typeof FixEvidenceSchema>;
+export type FindingDelta = z.infer<typeof FindingDeltaSchema>;
 export type FindingRef = z.infer<typeof FindingRefSchema>;
 
 /**

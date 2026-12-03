@@ -6,6 +6,7 @@ import { sarifText } from '../../core/sarif.js';
 import { writeFile } from '../../core/writer.js';
 import { runSecurity } from '../../pipelines/security.js';
 import { planList, planSetStatus, planShow } from '../../pipelines/team.js';
+import { runPlanDiff } from '../../pipelines/security-plan.js';
 import { runSecurityFix, type SecurityFixOpts } from '../../pipelines/security-fix.js';
 import { runSecurityScan } from '../../pipelines/security-scan.js';
 import type { Severity } from '../../core/advisory.js';
@@ -68,4 +69,8 @@ export async function securityPlanSetStatusCommand(
 ): Promise<void> {
   const config = await loadCliConfig(opts);
   outputResult(await planSetStatus(config, planId, itemId, status, { note: opts.note, by: opts.by, externalRef: opts.externalRef }), opts);
+}
+
+export async function securityPlanDiffCommand(planA: string, planB: string, opts: GlobalOpts): Promise<void> {
+  outputResult(runPlanDiff(await loadCliConfig(opts), planA, planB), opts);
 }
