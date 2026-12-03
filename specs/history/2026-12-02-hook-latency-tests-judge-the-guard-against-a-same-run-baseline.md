@@ -13,3 +13,5 @@ affects:
 ## Decision
 
 The three hook latency tests (tests/hooks/entry.test.ts, tests/hooks/overlay.test.ts, tests/e2e/change-evidence.test.ts) moved their pass line from fixed wall-clock milliseconds to a bounded multiple of a bare node start-up measured in the same test, interleaved sample for sample, with an absolute ceiling as a backstop. Reason: on 2026-12-02 the fixed budgets failed the gate for eight unrelated requests while several jobs ran at once, and passed alone, because the time is mostly node start-up and machine load. The quiet-machine figures (about 55 ms warm, under 200 ms cold, about 50 ms per call) stay in the spec as information, not as the pass line. No product code under src/ and no hook bundle changes.
+
+Review follow-up: the multiple is 3 (the reviewer measured ratios of 1.8 to 2.0 quiet and 1.8 to 2.1 under 18 busy loops), and the median must also be within 100 ms of the baseline median so a slow baseline cannot hide a regression of about 75 ms. The entry and overlay ceilings are five times their old budgets, the e2e ceilings ten times.

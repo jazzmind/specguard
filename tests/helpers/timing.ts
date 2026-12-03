@@ -5,16 +5,18 @@ import { expect } from 'vitest';
  * Judge a spawned hook against bare node start-up measured in the same test.
  * Spec: capabilities/spec-first-changes (hook-latency-*).
  *
- * The multiple and the ceilings are reviewed constants. The multiple is chosen from the
- * measurements below; the ceilings are ten times the old fixed budgets (entry and overlay
- * 1000 ms; e2e 200 ms p50, 500 ms p95), as a last backstop only.
+ * The multiple, the absolute margin and the ceilings are reviewed constants. The ceilings are the old
+ * fixed budgets scaled up as a last backstop only: five times for the entry and overlay tests (1000 ms to
+ * 5000 ms), ten times for the e2e test (200 ms p50 to 2000 ms, 500 ms p95 to 5000 ms).
  *
- * Measurements the multiple was chosen from (hook median / bare node median, same run):
- *   quiet machine: about 55 ms / 40 ms, a ratio near 1.4 (cold rebuild under 200 ms).
- *   loaded machine (one busy node loop per core): not measured by the builder, who could run
- *     only `npm test`; the multiple is the spec's maximum of 4 until that run is made.
+ * Measurements the multiple was chosen from (hook median / bare node median, same run), made by the reviewer:
+ *   quiet machine: ratios of 1.8 to 2.0 (the builder saw about 55 ms / 40 ms, near 1.4; cold rebuild under 200 ms).
+ *   loaded machine (18 busy node loops): ratios of 1.8 to 2.1.
+ * A multiple of 3 leaves room above the measured ratios. The multiple alone would let a slow baseline hide a
+ * regression of about 75 ms, so the hook median must also be at most the baseline median plus MARGIN_MS.
  */
-export const LATENCY_MULTIPLE = 4;
+export const LATENCY_MULTIPLE = 3;
+export const MARGIN_MS = 100;
 export const ENTRY_CEILING_MS = 5000;
 export const E2E_CEILING_MS = 2000;
 export const E2E_P95_CEILING_MS = 5000;
@@ -72,9 +74,9 @@ export function judgeLatency(series: Series, opts: JudgeOpts): Judgement {
   for (const f of figures) {
     const hook = percentile(series.hook, f.p);
     const base = percentile(series.baseline, f.p);
-    const pass = hook <= LATENCY_MULTIPLE * base && hook < f.ceiling;
+    const pass = hook <= LATENCY_MULTIPLE * base && hook < f.ceiling && (f.p !== 50 || hook <= base + MARGIN_MS);
     ok = ok && pass;
-    lines.push(`${f.name}: hook ${Math.round(hook)} ms, baseline ${Math.round(base)} ms, allowed ${LATENCY_MULTIPLE}x baseline = ${Math.round(LATENCY_MULTIPLE * base)} ms and under ${f.ceiling} ms: ${pass ? 'ok' : 'FAILED'}`);
+    lines.push(`${f.name}: hook ${Math.round(hook)} ms, baseline ${Math.round(base)} ms, allowed ${LATENCY_MULTIPLE}x baseline = ${Math.round(LATENCY_MULTIPLE * base)} ms${f.p === 50 ? `, within ${MARGIN_MS} ms of baseline` : ''} and under ${f.ceiling} ms: ${pass ? 'ok' : 'FAILED'}`);
   }
   const message = [
     `hook latency against bare node start-up (multiple ${LATENCY_MULTIPLE}x)`,

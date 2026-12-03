@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { HOOK_MESSAGE_MAX } from '../../src/hooks/decide.js';
 import { CHANGE_ID, claudePayload, editOf, hookRepo, readLog, runBundle, writeChange, writeRed } from '../helpers/hook-repo.js';
-import { ENTRY_CEILING_MS, LATENCY_MULTIPLE, expectWithinBaseline, judgeLatency, sampleAgainstBaseline } from '../helpers/timing.js';
+import { ENTRY_CEILING_MS, LATENCY_MULTIPLE, MARGIN_MS, expectWithinBaseline, judgeLatency, sampleAgainstBaseline } from '../helpers/timing.js';
 
 const ctxOf = (r: ReturnType<typeof runBundle>): string => String(r.json?.hookSpecificOutput.additionalContext ?? '');
 
@@ -210,10 +210,14 @@ describe('the hook entry, spawned as the plugin runs it [spec-first-changes]', (
 
   // [claims: capabilities/spec-first-changes#hook-latency-ratio, capabilities/spec-first-changes#hook-latency-helper-judgement]
   it('judges stubbed timings: a slow hook fails, a hook within the multiple passes, a hook over the ceiling fails', () => {
-    expect(LATENCY_MULTIPLE).toBeLessThanOrEqual(4);
+    expect(LATENCY_MULTIPLE).toBeLessThanOrEqual(3);
     const baseline = [30, 32, 35, 38, 40];
     expect(judgeLatency({ hook: baseline.map((b) => b + 300), baseline }, { ceilingP50Ms: ENTRY_CEILING_MS }).ok).toBe(false);
     expect(judgeLatency({ hook: baseline.map((b) => b * 2), baseline }, { ceilingP50Ms: ENTRY_CEILING_MS }).ok).toBe(true);
+    // A slow baseline cannot hide a regression: 250 ms against 100 ms is within 3x but over the absolute margin.
+    const slowBase = [100, 100, 100, 100, 100];
+    expect(judgeLatency({ hook: slowBase.map((b) => b + MARGIN_MS + 50), baseline: slowBase }, { ceilingP50Ms: ENTRY_CEILING_MS }).ok).toBe(false);
+    expect(judgeLatency({ hook: slowBase.map((b) => b + MARGIN_MS - 10), baseline: slowBase }, { ceilingP50Ms: ENTRY_CEILING_MS }).ok).toBe(true);
     const slow = [6000, 6100, 6200, 6300, 6400];
     expect(judgeLatency({ hook: slow, baseline: slow.map((t) => t * 2) }, { ceilingP50Ms: ENTRY_CEILING_MS }).ok).toBe(false);
   });
