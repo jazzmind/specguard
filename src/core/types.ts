@@ -476,6 +476,15 @@ export interface GranularityConfig {
   target?: [number, number];
   /** `spec graph` validation warns above this many capability specs. Default 20. */
   maxCapabilities?: number;
+  /**
+   * `spec draft` clusters in two levels (by area, then merged) above this many source files, and the capability count
+   * grows with the repository. Default 400.
+   */
+  levelThreshold?: number;
+  /** `spec draft` skips a source file larger than this many bytes (checked before it is read), or one that looks binary. Default 1,000,000; at most 5,000,000. */
+  maxFileBytes?: number;
+  /** `spec draft` summarises at most this many pieces of one long file and says so in its summary. Default 40; at most 200. */
+  maxPiecesPerFile?: number;
 }
 
 /** LLM provider configuration. */
