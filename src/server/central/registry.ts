@@ -101,6 +101,7 @@ export function centralRegistry(opts: CentralRegistryOptions): CentralRegistry {
       config,
       trace: async () => snapshot.trace as unknown as TraceModel,
       plans,
+      exclusive: (task) => serially(`publish:${record.project}`, task),
       cache: backend.cache(record.project),
     };
   };

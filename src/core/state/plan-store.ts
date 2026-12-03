@@ -153,13 +153,13 @@ export function filePlanStore(dir: string): PlanStore {
     location: dir,
     list: async () => listPlanFiles(dir),
     read,
-    write: async (plan) => {
+    write: (plan) => serially(`plan:${dir}:${planStem(plan.id)}`, async () => {
       const problem = planDirProblem(dir);
       if (problem) throw new Error(`plans folder refused: ${problem}`);
       const file = path.join(dir, `${planStem(plan.id)}.json`);
       await writeFile(file, `${JSON.stringify(plan, null, 2)}\n`);
       return file;
-    },
+    }),
     update: (id, fn) =>
       serially(`plan:${dir}:${planStem(id)}`, async () => {
         const plan = readPlanFile(dir, id);

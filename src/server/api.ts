@@ -360,12 +360,13 @@ export class Api {
       if (!Number.isInteger(expectedVersion) || expectedVersion < 0) return json(400, { error: 'If-Match must be the item version, a whole number' });
     }
     try {
-      const change = await setItemStatus(project.plans, planId, itemId, body.status, {
+      const apply = (): ReturnType<typeof setItemStatus> => setItemStatus(project.plans, planId, itemId, body.status as string, {
         by: req.identity?.user,
         ...(typeof body.note === 'string' ? { note: body.note } : {}),
         ...(typeof body.externalRef === 'string' ? { externalRef: body.externalRef } : {}),
         ...(expectedVersion !== undefined ? { expectedVersion } : {}),
       });
+      const change = await (project.exclusive ? project.exclusive(apply) : apply());
       this.opts.onAudit?.({ actor: req.identity?.user ?? 'unknown', action: 'plan.item.status', project: project.name, detail: `${change.plan.id}/${change.item.id}: ${change.was} -> ${change.item.status}` });
       return json(200, { plan: change.plan.id, item: change.item, was: change.was, version: itemVersion(change.item) });
     } catch (err) {

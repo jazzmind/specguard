@@ -237,12 +237,20 @@ function planStore(db: Db, project: string): PlanStore {
       return row ? parse(row.body) : null;
     },
     async write(plan) {
-      await db.query(
-        `INSERT INTO sg_plans (project, id, rev, body, updated_at) VALUES ($1,$2,1,$3,$4)
-         ON CONFLICT (project, id) DO UPDATE SET body = EXCLUDED.body, rev = sg_plans.rev + 1, updated_at = EXCLUDED.updated_at`,
-        [project, planStem(plan.id), JSON.stringify(plan), new Date().toISOString()],
-      );
-      return `postgres:${project}/${planStem(plan.id)}`;
+      // A write never overwrites a newer revision than the one it saw: it updates only at that revision, else reads again.
+      const stem = planStem(plan.id);
+      for (let attempt = 0; attempt < MAX_RETRIES; attempt += 1) {
+        const row = (await db.query<{ rev: number }>('SELECT rev FROM sg_plans WHERE project = $1 AND id = $2', [project, stem])).rows[0];
+        const now = new Date().toISOString();
+        if (!row) {
+          const inserted = await db.query('INSERT INTO sg_plans (project, id, rev, body, updated_at) VALUES ($1,$2,1,$3,$4) ON CONFLICT (project, id) DO NOTHING', [project, stem, JSON.stringify(plan), now]);
+          if ((inserted.rowCount ?? 0) === 1) return `postgres:${project}/${stem}`;
+          continue;
+        }
+        const written = await db.query('UPDATE sg_plans SET body = $1, rev = rev + 1, updated_at = $2 WHERE project = $3 AND id = $4 AND rev = $5', [JSON.stringify(plan), now, project, stem, Number(row.rev)]);
+        if ((written.rowCount ?? 0) === 1) return `postgres:${project}/${stem}`;
+      }
+      throw new Error(`plan ${stem} is being changed too often to write; try again`);
     },
     async update(id, fn) {
       const resolved = await resolve(id);

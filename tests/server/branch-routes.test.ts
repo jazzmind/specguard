@@ -4,6 +4,7 @@ import { loadConfig } from '../../src/core/config.js';
 import type { RemediationPlan } from '../../src/core/remediation-schema.js';
 import { planToSarif } from '../../src/core/sarif.js';
 import type { Snapshot } from '../../src/core/snapshot.js';
+import type { Backend } from '../../src/server/central/backend.js';
 import { buildSnapshot } from '../../src/pipelines/publish.js';
 import { backendMakers, openPlan, startOn, type BranchServer } from '../helpers/branch-fixture.js';
 import { makeV2Repo } from '../helpers/v2-repo.js';
@@ -70,6 +71,42 @@ describe.each(backendMakers)('branch routes: %s [branch-routes]', (_name, make) 
     expect(y.plan.id).toBe('plan-b');
     // A snapshot stored without a runner reads as unknown.
     expect(y.runner).toEqual({ kind: 'unknown' });
+  });
+
+  // [claims: capabilities/gate-publish-anywhere#publish-serialised-per-project]
+  it('keeps a PATCH on a plan item that lands while a publish is merging that plan', async () => {
+    const inner = await make();
+    let armed: (() => Promise<void>) | undefined;
+    // After the publish reads the stored plan, a PATCH is sent and given time to finish: unserialised, the publish then writes its stale merge over it.
+    const backend: Backend = {
+      ...inner,
+      plans: (project) => {
+        const store = inner.plans(project);
+        return {
+          ...store,
+          read: async (id) => {
+            const plan = await store.read(id);
+            const fire = armed;
+            armed = undefined;
+            if (fire && plan) await fire();
+            return plan;
+          },
+        };
+      },
+    };
+    started = await startOn(backend);
+    const s = started;
+    const t = await tokens(s);
+    expect((await post(s, t.maint, await snap({ branch: 'main', commit: 'm1', plan: openPlan('plan-1') }))).status).toBe(201);
+    let patched: Promise<Response> | undefined;
+    armed = async () => {
+      patched = fetch(`${s.base}/api/v1/projects/demo/security/plans/plan-1/items/plan-1-0`, { method: 'PATCH', headers: { ...auth(t.maint), 'content-type': 'application/json' }, body: JSON.stringify({ status: 'in-progress' }) });
+      await new Promise((r) => setTimeout(r, 300));
+    };
+    expect((await post(s, t.maint, await snap({ branch: 'main', commit: 'm2', plan: openPlan('plan-1') }))).status).toBe(201);
+    expect((await patched!).status).toBe(200);
+    const stored = (await s.backend.plans('demo').read('plan-1'))!;
+    expect(stored.items.find((i) => i.id === 'plan-1-0')!.status).toBe('in-progress');
   });
 
   // [claims: capabilities/gate-publish-anywhere#branch-plan-route]
