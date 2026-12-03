@@ -59,6 +59,11 @@ export interface RemediateOpts {
   force?: boolean;
   /** Arm GitHub auto-merge on pull requests the policy allows (also needs `remediate.autoMerge.enabled`). */
   autoMerge?: boolean;
+  /**
+   * Plan only the findings with these remediation ids (an advisory id or alias, or `semgrep:<rule>@<path>[:<line>]`). Detection and the
+   * re-scan baseline still see everything, so the finding delta of the one fix stays meaningful; other findings are never planned.
+   */
+  onlyIds?: readonly string[];
   /** Called with progress lines. */
   onLog?: (line: string) => void;
   /**
@@ -84,6 +89,8 @@ export interface SastIssue {
   line?: number;
   message: string;
   severity: Severity;
+  cwe?: string[];
+  owasp?: string[];
 }
 export interface SecretIssue {
   kind: 'secret';
@@ -171,6 +178,8 @@ export interface ItemReport {
   build?: { ok: boolean; skipped?: boolean };
   typecheck?: { ok: boolean; skipped?: boolean };
   sastDelta?: { before: number; after: number; new: string[] };
+  /** What the fix did to the findings: was the target removed, did anything new appear, which detectors ran. */
+  findingDelta?: import('../../core/remediation-schema.js').FindingDelta;
   evidence: Record<string, string>;
   prBodyPath?: string;
   pr?: { url?: string; draft: boolean; pushed: boolean; recorded?: boolean };

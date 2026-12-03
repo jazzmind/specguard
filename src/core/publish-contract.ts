@@ -4,7 +4,7 @@
  *
  * Spec: specs/capabilities/team-server.md
  */
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 /** Feature names a server lists in `/health` `features`. A client checks for them before relying on a route. */
 export const SERVER_FEATURES = { publishState: 'publish-state', evidence: 'evidence' } as const;

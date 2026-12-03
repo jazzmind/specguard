@@ -22,6 +22,7 @@ import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 
 import { SpecGuardError } from '../../core/errors.js';
+import { formatZodIssues } from '../../core/zod-format.js';
 import { ExitCode } from '../../core/exit-codes.js';
 import {
   CHANNELS,
@@ -45,7 +46,7 @@ const TestsSchema = z
     integration: stringList.default([]),
     proof: stringList.default([]),
   })
-  .passthrough();
+  .loose();
 
 export const CatalogFeatureSchema = z
   .object({
@@ -55,12 +56,12 @@ export const CatalogFeatureSchema = z
     summary: z.string().default(''),
     requires: stringList.default([]).transform((list) => list.filter((c): c is ChannelName => (CHANNELS as readonly string[]).includes(c))),
     specs: stringList.default([]),
-    tests: TestsSchema.default({}),
+    tests: TestsSchema.prefault({}),
     externalIds: stringList.default([]),
     tags: stringList.default([]),
     status: z.string().default('planned'),
   })
-  .passthrough();
+  .loose();
 
 /** The versioned catalog file schema. */
 export const CatalogSchemaV1 = z.object({
@@ -93,8 +94,8 @@ function toInput(feature: z.infer<typeof CatalogFeatureSchema>): CatalogFeatureI
   };
 }
 
-function zodMessage(error: z.ZodError): string {
-  return error.errors.map((e) => `${e.path.join('.') || '(root)'}: ${e.message}`).join('; ');
+function zodMessage(error: z.ZodError, input: unknown): string {
+  return formatZodIssues(error, input);
 }
 
 /** Parse one catalog file. Throws `CatalogError` naming the problem; never returns a partial catalog. */
@@ -106,7 +107,7 @@ export function parseCatalogYaml(text: string, label = 'catalog'): CatalogFeatur
     throw new CatalogError(`${label}: ${(err as Error).message}`);
   }
   const parsed = CatalogSchemaV1.safeParse(doc);
-  if (!parsed.success) throw new CatalogError(`${label}: ${zodMessage(parsed.error)}`);
+  if (!parsed.success) throw new CatalogError(`${label}: ${zodMessage(parsed.error, doc)}`);
   return parsed.data.features.map(toInput);
 }
 
@@ -123,7 +124,7 @@ export function parseFeatureList(text: string, label = 'catalog'): CatalogFeatur
   const out: CatalogFeatureInput[] = [];
   list.forEach((item, index) => {
     const parsed = CatalogFeatureSchema.safeParse(item);
-    if (!parsed.success) throw new CatalogError(`${label}[${index}]: ${zodMessage(parsed.error)}`);
+    if (!parsed.success) throw new CatalogError(`${label}[${index}]: ${zodMessage(parsed.error, item)}`);
     out.push(toInput(parsed.data));
   });
   return out;

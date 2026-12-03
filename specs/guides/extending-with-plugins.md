@@ -43,7 +43,7 @@ export const plugin = {
 
 | Part | What it adds |
 |---|---|
-| `commands` | CLI commands, also exposed on the MCP server as `specguard_<name>` unless `mcp: false`. Core commands win a name clash. `mcpParams` types the MCP inputs |
+| `commands` | CLI commands, also exposed on the MCP server as `specguard_<name>` unless `mcp: false`. Core commands win a name clash. `mcpParams` types the MCP inputs with zod 4 schemas (`zod` ^4); a plugin that builds them with zod 3 is not registered on the MCP server and a message says why |
 | `contractImporters` | Edges for the contract graph from a legacy file; never throws, returns `[]` when its input is missing |
 | `endpointExtractors` | Readers of client calls and endpoint definitions for code-based contract mapping |
 | `detectors` | Extra findings for `security scan`; they become `code` items in the remediation plan, grouped under the capability that owns the file, and are never patched automatically |

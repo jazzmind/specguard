@@ -16,6 +16,8 @@ import type { RemediateConfig, SpecGuardConfig } from '../../core/types.js';
 import { runTests, type RunnerId, type TestRunReport } from '../../adapters/test-runners.js';
 import { buildHealJobs, type HealJob } from '../heal.js';
 import type { TestSummary } from './types.js';
+import { configIsTrusted } from '../../core/fixer-trust.js';
+import { untrustedRepoMode } from '../../core/untrusted-repo.js';
 
 export interface StepResult {
   ok: boolean;
@@ -122,7 +124,10 @@ export async function testJobs(config: SpecGuardConfig, root: string, cfg: Remed
     rootDir: root,
     runners: { ...config.runners, ...(cfg.sandbox ? { testRunner: cfg.sandbox } : {}) },
   };
-  return buildHealJobs(rooted, app ? { app } : {});
+  const jobs = await buildHealJobs(rooted, app ? { app } : {});
+  // Untrusted repository: its own config cannot forward environment variables to the tests or pick the container image.
+  if (untrustedRepoMode() && !configIsTrusted(config)) return jobs.map((j) => ({ ...j, passEnv: [], image: undefined }));
+  return jobs;
 }
 
 export interface JobsRun {

@@ -2,7 +2,8 @@ import { mkdtempSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { z } from 'zod/v4';
+import { z } from 'zod';
+import { z as z3 } from 'zod/v3';
 
 const seen: Array<{ name: string; ctx: { config: unknown; opts: Record<string, unknown>; args: string[] } }> = [];
 vi.mock('../../src/plugins/commands.js', () => ({
@@ -15,6 +16,12 @@ vi.mock('../../src/plugins/commands.js', () => ({
         seen.push({ name: 'typed', ctx });
         return { pipeline: 'typed', created: 0, updated: 0, skipped: 0, failed: 0, exitCode: 0, items: [], messages: ['ok'] };
       },
+    },
+    {
+      name: 'legacy',
+      description: 'inputs built with zod 3',
+      mcpParams: { limit: z3.number().optional() },
+      run: async () => ({ pipeline: 'legacy', created: 0, updated: 0, skipped: 0, failed: 0, exitCode: 0, items: [], messages: [] }),
     },
     {
       name: 'free',
@@ -50,6 +57,19 @@ describe('plugin tools on MCP [mcp-plugin-tools]', () => {
     await handlers.get('specguard_typed')!({ cwd: repo.dir, args: 'a', options: 'b', limit: 3 });
     expect(seen[0].ctx.opts).toEqual({ args: 'a', options: 'b', limit: 3 });
     expect(seen[0].ctx.args).toEqual([]);
+  });
+
+  // [claims: capabilities/integration-surfaces#plugin-commands]
+  it('skips a command whose inputs were built with zod 3 and says why [zod3-plugin]', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const handlers = await tools(makeRepo({}).dir);
+      expect(handlers.has('specguard_legacy')).toBe(false);
+      expect(handlers.has('specguard_typed')).toBe(true);
+      expect(log.mock.calls.map((c) => String(c[0])).join('\n')).toMatch(/specguard_legacy not registered: mcpParams limit is not a zod 4 schema/);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   // [claims: capabilities/integration-surfaces#plugin-commands]
