@@ -36,7 +36,7 @@ specguard spec draft
 specguard spec draft --yes
 ```
 
-The first command shows a reviewable map of the capabilities it proposes. `--yes` writes `specs/system.md` and one functional capability spec per piece of value, each owning many files. Use `--guidance "<text>"` to steer the grouping. The older `specguard reverse` writes one spec per source file; `specguard spec consolidate` turns such specs into capability specs and re-keys tags, proofs and drift state.
+The first command shows a reviewable map of the capabilities it proposes. `--yes` writes `specs/system.md` and one functional capability spec per piece of value, each owning many files. Use `--guidance "<text>"` to steer the grouping. On a large repository the draft takes many model calls: it records its progress, so if a rate limit or a lost connection stops it, run the same command again and it continues without paying for the finished steps (`--restart` starts over). The last line of a run shows the calls made and what they cost. The older `specguard reverse` writes one spec per source file; `specguard spec consolidate` turns such specs into capability specs and re-keys tags, proofs and drift state.
 
 <a id="link-the-tests-you-already-have"></a>
 ### Link the tests you already have
