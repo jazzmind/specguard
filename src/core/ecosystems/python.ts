@@ -11,6 +11,7 @@ import path from 'node:path';
 import { normalizeSeverity, severityFromCvss, type Advisory, type Candidate } from '../advisory.js';
 import { candidatesFor, escapeRegExp, fingerprintFiles, hasFile, readText, writeText } from './common.js';
 import { runTool, type CommandRunner, type EcosystemAdapter } from './types.js';
+import { untrustedRepoMode } from '../untrusted-repo.js';
 
 interface PipVuln {
   id?: string;
@@ -127,6 +128,7 @@ export function createPythonAdapters(run: CommandRunner): EcosystemAdapter[] {
       return ['pyproject.toml'];
     },
     async install(repo) {
+      if (untrustedRepoMode()) return { ok: false, output: 'poetry install runs build backends of the project and its dependencies: refused in untrusted-repo mode (use a container, or a pip/uv project)' };
       const lock = await runTool(run, 'poetry', ['lock'], { cwd: repo, timeoutMs: 600_000 }, 'Install poetry.');
       if (lock.status !== 0) return { ok: false, output: `${lock.stdout}${lock.stderr}` };
       const res = await runTool(run, 'poetry', ['install'], { cwd: repo, timeoutMs: 600_000 }, 'Install poetry.');
@@ -153,7 +155,7 @@ export function createPythonAdapters(run: CommandRunner): EcosystemAdapter[] {
       return ['pyproject.toml'];
     },
     async install(repo) {
-      const res = await runTool(run, 'uv', ['sync'], { cwd: repo, timeoutMs: 600_000 }, 'Install uv.');
+      const res = await runTool(run, 'uv', [...(untrustedRepoMode() ? ['sync', '--no-build'] : ['sync'])], { cwd: repo, timeoutMs: 600_000 }, 'Install uv.');
       return { ok: res.status === 0, output: `${res.stdout}${res.stderr}` };
     },
     fingerprint: (repo) => fingerprintFiles(repo, ['uv.lock', 'pyproject.toml']),
@@ -177,7 +179,7 @@ export function createPythonAdapters(run: CommandRunner): EcosystemAdapter[] {
       return ['requirements.txt'];
     },
     async install(repo) {
-      const res = await runTool(run, 'pip', ['install', '-r', 'requirements.txt'], { cwd: repo, timeoutMs: 600_000 }, 'Install Python and pip.');
+      const res = await runTool(run, 'pip', [...(untrustedRepoMode() ? ['install', '--only-binary=:all:', '-r', 'requirements.txt'] : ['install', '-r', 'requirements.txt'])], { cwd: repo, timeoutMs: 600_000 }, 'Install Python and pip.');
       return { ok: res.status === 0, output: `${res.stdout}${res.stderr}` };
     },
     fingerprint: (repo) => fingerprintFiles(repo, ['requirements.txt', 'requirements-dev.txt', 'pyproject.toml', 'Pipfile.lock']),

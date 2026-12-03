@@ -4,12 +4,14 @@
  * Spec: specs/capabilities/security-and-remediation.md
  */
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import type { EcosystemAdapter } from '../../core/ecosystems/index.js';
+import type { CallLabels } from '../../core/gateway-labels.js';
 import { partitionByScope, type ChangeScope } from '../../core/git-scope.js';
 import { RemediateSetupError } from './git.js';
+import { assertSafeTarget, writeTargetNoFollow } from './safe-path.js';
 import type { ChangeType, Exec, FileChange, PlanItem, SastIssue } from './types.js';
 
 export interface Limits {
@@ -46,9 +48,9 @@ export interface ChangeSet {
   totalLines: number;
 }
 
-/** Status entries of the worktree: path plus whether git tracks it. Untracked directories are noise and omitted. */
+/** Status entries of the worktree: path plus whether git tracks it. Untracked directories are expanded to files, except installed packages (`node_modules`), which are never staged. */
 function statusEntries(git: Exec, wt: string): Array<{ path: string; untracked: boolean }> {
-  const r = git(['status', '--porcelain', '-z', '--untracked-files=normal'], wt);
+  const r = git(['status', '--porcelain', '-z', '--untracked-files=all'], wt);
   const parts = r.stdout.split('\0').filter(Boolean);
   const out: Array<{ path: string; untracked: boolean }> = [];
   for (let i = 0; i < parts.length; i += 1) {
@@ -56,6 +58,7 @@ function statusEntries(git: Exec, wt: string): Array<{ path: string; untracked: 
     const p = parts[i].slice(3);
     if (code[0] === 'R' || code[0] === 'C') i += 1;
     if (p.endsWith('/')) continue;
+    if (code === '??' && p.split('/').includes('node_modules')) continue;
     out.push({ path: p, untracked: code === '??' });
   }
   return out;
@@ -78,7 +81,7 @@ export function snapshotTree(git: Exec, wt: string): Map<string, string> {
 
 /**
  * Compare the tree now with `before`. A path counts when it is new or its content changed.
- * Untracked directories are ignored (installed packages, caches); they are never staged either.
+ * New untracked files count (a fix may not create files outside its scope); installed packages (`node_modules`) do not.
  * `trackedOnly` also ignores new untracked files (test runs leave coverage and temp files behind,
  * which are never staged); modified tracked files are always a violation.
  */
@@ -134,15 +137,24 @@ export async function applyDependency(
 // ---------------------------------------------------------------------------
 
 /** Produce a fixed version of `content` for the finding, or null when no safe fix exists. */
-export type CodeFixer = (issue: SastIssue, content: string) => Promise<string | null>;
+export type CodeFixer = (issue: SastIssue, content: string, ctx?: CodeFixContext) => Promise<string | null>;
+
+/** What a fixer that works on the worktree (not just the file text) needs to know. */
+export interface CodeFixContext {
+  /** The worktree root the finding path is relative to. */
+  root: string;
+  /** Gateway labels for this fix (item, run); values are sanitized by the consumer. */
+  labels?: CallLabels;
+  /** Directory for this item's evidence files. */
+  evidenceDir?: string;
+}
 
 /** Apply a code fix to the single file named by the finding. */
-export async function applyCodeFix(issue: SastIssue, root: string, fix: CodeFixer): Promise<boolean> {
-  const abs = path.resolve(root, issue.path);
-  if (path.relative(root, abs).startsWith('..')) throw new RemediateSetupError(`finding path escapes the repository: ${issue.path}`);
+export async function applyCodeFix(issue: SastIssue, root: string, fix: CodeFixer, ctx: Omit<CodeFixContext, 'root'> = {}): Promise<boolean> {
+  const abs = assertSafeTarget(root, issue.path);
   const before = readFileSync(abs, 'utf8');
-  const after = await fix(issue, before);
+  const after = await fix(issue, before, { ...ctx, root });
   if (after === null || after === before) return false;
-  writeFileSync(abs, after);
+  writeTargetNoFollow(root, issue.path, after);
   return true;
 }

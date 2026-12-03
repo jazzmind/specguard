@@ -22,6 +22,8 @@ import {
 } from '../core/test-results.js';
 import { isDockerAvailable, runContainer } from './docker.js';
 import { getLlmRuntime } from '../core/llm-runtime.js';
+import { fixerKeyNames, WITHHELD_ENV } from '../core/fixer-trust.js';
+import { runIsolatedSync, sanitizedEnv, untrustedRepoMode } from '../core/untrusted-repo.js';
 
 export const RUNNER_IDS = ['vitest', 'jest', 'playwright', 'pytest', 'junit', 'go', 'cargo'] as const;
 export type RunnerId = (typeof RUNNER_IDS)[number];
@@ -401,18 +403,13 @@ export function prepareRun(adapter: TestRunnerAdapter, opts: TestRunOpts, runDir
   return { command, env: rep.env ?? {}, file, selection };
 }
 
-/**
- * Credentials that SpecGuard itself uses and a project's tests have no business with. They are taken out of the
- * environment of a test command (the command is project code, and so are the dependencies it loads) unless the app's
- * `test.passEnv` names them, for the project whose tests really do call a model.
- */
-export const WITHHELD_ENV = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'LITELLM_API_KEY', 'SPECGUARD_TOKEN', 'SPECGUARD_BOOTSTRAP_TOKEN'];
+export { WITHHELD_ENV };
 
 /** The environment a test command runs with: ours, minus the withheld credentials, plus what the adapter adds. */
 export function testEnv(base: NodeJS.ProcessEnv, extra: Record<string, string>, opts: { passEnv?: string[]; withholdEnv?: string[] } = {}): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...base };
   const pass = new Set(opts.passEnv ?? []);
-  for (const name of [...WITHHELD_ENV, ...(opts.withholdEnv ?? [])]) if (!pass.has(name)) delete out[name];
+  for (const name of [...WITHHELD_ENV, ...fixerKeyNames(base), ...(opts.withholdEnv ?? [])]) if (!pass.has(name)) delete out[name];
   return { ...out, ...extra };
 }
 
@@ -422,6 +419,9 @@ export const testRunnerSeam = {
     command: string,
     opts: { cwd: string; env: Record<string, string>; timeoutMs: number; passEnv?: string[]; withholdEnv?: string[] },
   ): { output: string; exitCode: number; timedOut: boolean } {
+    if (untrustedRepoMode()) {
+      return runIsolatedSync(command, { cwd: opts.cwd, timeoutMs: opts.timeoutMs, env: sanitizedEnv(opts.env, opts.passEnv) });
+    }
     // The command is the project's own configured test command (a command line, like an npm script, which may use
     // pipes and `&&`), so it runs in a shell. Everything SpecGuard appends to it is quoted by `quoteArg`.
     // nosemgrep: javascript.lang.security.audit.spawn-shell-true.spawn-shell-true

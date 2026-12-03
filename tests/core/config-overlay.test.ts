@@ -16,7 +16,7 @@ describe('loadConfig through an overlay [platform-foundation]', () => {
     expect(config.rootDir).toBe(ws.apiApp);
     expect(config.apps[0]!.name).toBe('api');
     expect(path.resolve(config.rootDir!, config.apps[0]!.repo)).toBe(ws.api);
-    expect(config.resolvedVia).toEqual({ dir: ws.apiApp, via: 'overlay', overlayRoot: ws.specs, repo: ws.api, app: 'api' });
+    expect(config.resolvedVia).toEqual({ dir: ws.apiApp, via: 'overlay', overlayRoot: ws.specs, repo: ws.api, app: 'api', trusted: true });
     // identical to loading from the overlay app folder itself, except for the metadata
     const direct = await loadConfig(ws.apiApp, { env: ws.env });
     expect(direct.resolvedVia).toBeUndefined();
@@ -65,7 +65,7 @@ describe('loadConfig through an overlay [platform-foundation]', () => {
     const ws = makeOverlayWorkspace();
     const config = await loadConfig(path.join(ws.api, 'src'), { env: { ...ws.env, [CONFIG_ENV]: path.join(ws.webApp, '.specguard', 'config.json') } });
     expect(config.rootDir).toBe(ws.webApp);
-    expect(config.resolvedVia).toEqual({ dir: ws.webApp, via: 'env-config' });
+    expect(config.resolvedVia).toEqual({ dir: ws.webApp, via: 'env-config', trusted: true });
   });
 
   // [claims: capabilities/platform-foundation#overlay-ambiguity]
