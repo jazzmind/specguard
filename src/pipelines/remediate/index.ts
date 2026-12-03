@@ -19,7 +19,7 @@ import { emptyResult, type PipelineResult, type RemediateConfig, type SpecGuardC
 import { sast } from '../security.js';
 import { applyCodeFix, applyDependency, collectChanges, DEFAULT_LIMITS, enforce, scopeFor, snapshotTree } from './apply.js';
 import { runBaseline, type BaselineResult } from './baseline.js';
-import { llmCodeFixer } from './code-fix.js';
+import { resolveCodeFixer } from './code-fix.js';
 import { detect } from './detect.js';
 import {
   acquireLock,
@@ -173,6 +173,8 @@ export async function runRemediate(config: SpecGuardConfig, opts: RemediateOpts 
   try {
     // ---- plan ------------------------------------------------------------------------------------
     const llmOn = !(opts.noLlm || deps.llm === false);
+    // The claude-code fixer is a separate agent with its own gateway key, so `--no-llm` (the SpecGuard LLM layer) does not turn it off.
+    const codeFixOn = llmOn || Boolean(deps.codeFix) || cfg.fixer === 'claude-code';
     const maxAdv = cfg.maxAdvisories ?? 5;
     const plan: PlanItem[] = await planDependencies(config, detection, deps, deps.run, { allowMajor, branchPrefix: prefix, maxAdvisories: maxAdv, threshold, checkPr: Boolean(opts.pr), llm: llmOn, repoRoot: gitTop }, (m) => log(`[warn] ${m}`));
     for (const issue of detection.sast.slice(0, Math.max(0, maxAdv - plan.length))) {
@@ -186,7 +188,7 @@ export async function runRemediate(config: SpecGuardConfig, opts: RemediateOpts 
         changeType: 'code',
         risk: { score: 20, level: 'low', factors: ['single-file code fix'] },
         issue,
-        skip: exists ? `${exists}; skipped (idempotent re-run)` : !llmOn && !deps.codeFix ? 'code fixes need the LLM layer (disabled for this run)' : undefined,
+        skip: exists ? `${exists}; skipped (idempotent re-run)` : !codeFixOn ? 'code fixes need the LLM layer (disabled for this run)' : undefined,
       });
     }
     report.plan = plan.map((p) => ({ branch: p.branch, changeType: p.changeType, risk: p.risk, breaking: p.breaking, skip: p.skip, advisoryIds: p.advisories.map((a) => a.id), candidate: p.candidate }));
@@ -315,8 +317,8 @@ async function processItem(c: ItemCtx): Promise<ItemReport> {
     if (item.changeType === 'dependency') {
       await applyDependency(item, ecos, root, (eco, dir) => installProject(eco, dir, deps.run, cfg).then((r) => ({ ok: r.ok, output: r.output })));
     } else if (item.issue) {
-      const fixer = deps.codeFix ?? llmCodeFixer(c.config);
-      const changed = await applyCodeFix(item.issue, wt.dir, fixer);
+      const fixer = deps.codeFix ?? resolveCodeFixer(c.config);
+      const changed = await applyCodeFix(item.issue, wt.dir, fixer, { labels: { item: slug, run: c.runId }, evidenceDir: itemDir });
       if (!changed) {
         rep.skipped = 'no safe automatic fix was produced for this finding';
         return rep;

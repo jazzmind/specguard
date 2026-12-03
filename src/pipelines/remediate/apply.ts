@@ -134,14 +134,24 @@ export async function applyDependency(
 // ---------------------------------------------------------------------------
 
 /** Produce a fixed version of `content` for the finding, or null when no safe fix exists. */
-export type CodeFixer = (issue: SastIssue, content: string) => Promise<string | null>;
+export type CodeFixer = (issue: SastIssue, content: string, ctx?: CodeFixContext) => Promise<string | null>;
+
+/** What a fixer that works on the worktree (not just the file text) needs to know. */
+export interface CodeFixContext {
+  /** The worktree root the finding path is relative to. */
+  root: string;
+  /** Gateway labels for this fix (item, run); values are sanitized by the consumer. */
+  labels?: Record<string, string | undefined>;
+  /** Directory for this item's evidence files. */
+  evidenceDir?: string;
+}
 
 /** Apply a code fix to the single file named by the finding. */
-export async function applyCodeFix(issue: SastIssue, root: string, fix: CodeFixer): Promise<boolean> {
+export async function applyCodeFix(issue: SastIssue, root: string, fix: CodeFixer, ctx: Omit<CodeFixContext, 'root'> = {}): Promise<boolean> {
   const abs = path.resolve(root, issue.path);
   if (path.relative(root, abs).startsWith('..')) throw new RemediateSetupError(`finding path escapes the repository: ${issue.path}`);
   const before = readFileSync(abs, 'utf8');
-  const after = await fix(issue, before);
+  const after = await fix(issue, before, { ...ctx, root });
   if (after === null || after === before) return false;
   writeFileSync(abs, after);
   return true;

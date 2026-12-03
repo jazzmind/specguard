@@ -1,6 +1,7 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdtempSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import os from 'node:os';
 import { describe, expect, it } from 'vitest';
 
 import { loadConfig } from '../../src/core/config.js';
@@ -523,6 +524,62 @@ describe('remediate end to end (local bare remote, fake gh, canned npm audit)', 
     const shipped = `${commitMessage(fx.dir, branchOf(10))}\n${commitMessage(fx.dir, branchOf(20))}\n${creates.map((c) => c.body).join('\n')}`;
     expect(shipped).not.toContain(C);
     expect(res.messages.join('\n')).not.toContain(C);
+  }, 300_000);
+
+  // [claims: capabilities/security-and-remediation#claude-code-fixer, capabilities/security-and-remediation#agent-fixer-scope]
+  it.each(['fix', 'edit-other-file'])('claude-code fixer through runRemediate (fake binary, mode %s), with --no-llm', async (mode) => {
+    const fx = makeFixture('safe');
+    writeFileSync(path.join(fx.dir, '.gitignore'), readFileSync(path.join(fx.dir, '.gitignore'), 'utf8') + '.specguard/security/\n');
+    fx.git('add', '-A');
+    fx.git('commit', '-q', '-m', 'ignore plans');
+    fx.git('push', '-q', 'origin', 'main');
+    const bdir = mkdtempSync(path.join(os.tmpdir(), 'sg-fakeclaude-'));
+    const bin = path.join(bdir, 'claude');
+    copyFileSync(path.resolve(__dirname, '../fixtures/fake-claude/claude'), bin);
+    chmodSync(bin, 0o755);
+    const record = path.join(bdir, 'record.json');
+    writeFileSync(path.join(bdir, 'fake.json'), JSON.stringify({ mode, record }));
+    const config = await loadConfig(fx.dir);
+    config.remediate = { ...config.remediate, semgrep: true, fixer: 'claude-code', claudeCode: { bin } };
+    const fp = 'dddddd444444';
+    await writePlan(config, {
+      version: 1,
+      id: 'scan-cc',
+      createdAt: '2026-12-01T00:00:00Z',
+      tool: { name: 'specguard' },
+      items: [
+        {
+          id: 'line-10', title: 'js.rule in src/app.mjs', severity: 'high', type: 'code', change: 'code', summary: 'fix the finding',
+          findings: [{ id: 'js.rule@src/app.mjs:10', detector: 'semgrep', ruleId: 'js.rule', message: 'm', file: 'src/app.mjs', line: 10 }],
+          claims: [], files: ['src/app.mjs'], verify: { scope: 'listed', claims: [] }, status: 'open', statusHistory: [], fingerprint: fp,
+        },
+      ],
+    });
+    const inner = fx.deps.run!;
+    const run: NonNullable<typeof fx.deps.run> = async (cmd, args, o) => {
+      if (cmd === 'npm' && args[0] === 'audit') return { stdout: JSON.stringify({ auditReportVersion: 2, vulnerabilities: {} }), stderr: '', status: 0 };
+      return inner(cmd, args, o);
+    };
+    const issue = { kind: 'sast' as const, ruleId: 'js.rule', path: 'src/app.mjs', line: 10, message: 'm', severity: 'high' as const };
+    const branch = sastBranch('specguard/remediate/', issue);
+    const res = await runSecurityFix(config, { pr: false, noLlm: true }, {
+      ...fx.deps,
+      run,
+      sast: async () => ({ ok: true, findings: [{ ruleId: 'js.rule', path: 'src/app.mjs', line: 10, message: 'm', severity: 'ERROR' }] }),
+    });
+    const rec = JSON.parse(readFileSync(record, 'utf8')) as { argv: string[]; env: Record<string, string> };
+    expect(rec.argv).toContain('Edit(src/app.mjs)');
+    expect(rec.env).not.toHaveProperty('CLAUDECODE');
+    if (mode === 'fix') {
+      expect(fx.git('branch', '--list', branch)).not.toBe('');
+      expect(fx.git('show', `${branch}:src/app.mjs`)).toContain('fixed by fake claude');
+    } else {
+      // An edit outside the allowlist is rolled back: no branch, nothing shipped, and the user's tree is untouched.
+      expect(fx.git('branch', '--list', branch)).toBe('');
+      expect(res.messages.join('\n')).toMatch(/outside its write allowlist/);
+    }
+    expect(existsSync(path.join(fx.dir, 'injected-by-agent.txt'))).toBe(false);
+    expect(readFileSync(path.join(fx.dir, 'src/app.mjs'), 'utf8')).not.toContain('fake claude');
   }, 300_000);
 
   // [claims: capabilities/security-and-remediation#finding-links]

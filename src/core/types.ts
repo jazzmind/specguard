@@ -700,6 +700,22 @@ export interface ValidateConfig {
 
 /** Settings for `specguard remediate`. Every field is optional. */
 export interface RemediateConfig {
+  /** Engine for code (Semgrep) fixes: `llm` (SpecGuard's LLM layer, one file in and out; default) or `claude-code` (a headless coding-agent CLI that may read the worktree). */
+  fixer?: 'llm' | 'claude-code';
+  /** Settings for the `claude-code` fixer. */
+  claudeCode?: {
+    bin?: string;
+    model?: string;
+    maxTurns?: number;
+    maxBudgetUsd?: number;
+    timeoutMs?: number;
+    /** Anthropic-compatible endpoint, without a trailing `/v1`. Default: `llm.baseUrl`, else the provider default. */
+    baseUrl?: string;
+    /** Name of the environment variable holding the key. Default: `llm.apiKeyEnv`. */
+    apiKeyEnv?: string;
+    /** Extra request headers sent with every model call (for an AI gateway). */
+    extraHeaders?: Record<string, string>;
+  };
   /** Lowest severity to remediate: critical | high | moderate | low. Default high. */
   minSeverity?: string;
   allowMajor?: boolean;

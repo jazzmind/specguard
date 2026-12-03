@@ -40,6 +40,7 @@ tests:
   - "tests/pipelines/security-scan.test.ts"
   - "tests/pipelines/security-plan.test.ts"
   - "tests/pipelines/finding-links.test.ts"
+  - "tests/pipelines/claude-code-fix.test.ts"
 docs:
   - "README.md"
   - "docs/guide/reference/security-and-remediation.md"
@@ -59,6 +60,7 @@ history:
   - 2026-11-25-finding-links-on-remediation-commits
   - 2026-11-25-a-shipped-fix-names-only-its-own-finding
   - 2026-11-25-a-fix-is-linked-by-the-same-key-the-reme
+  - 2026-12-03-claude-code-headless-as-an-optional-code
 ---
 
 # Security Scanning and Remediation
@@ -108,6 +110,9 @@ This capability finds security problems in code, dependencies, secrets and the s
 - [ ] A repair always ends in a pull request for a person: it opens only with `--pr`, is a normal pull request only when the verdict is clean, is never auto-merged, skips a capability that already has a branch or pull request, and `--dry-run` leaves no branch, push or pull request <!-- claim: app-fix-pr-only -->
 - [ ] SpecGuard never builds a shell command line out of values it does not control: the editor starts the CLI without a shell (a script under `node`, a `.ts` checkout under `node --import tsx`, a Windows `.cmd` shim through `cmd.exe` with every argument double-quoted and any quote, percent sign or newline refused), a path or value placed in a terminal command is single-quoted, and what the test runner appends to a configured test command is quoted for the shell it runs in (single quotes on POSIX, double quotes under `cmd.exe`, unquotable values refused); the configured test command itself is the project's own command line and runs in a shell by design <!-- claim: no-shell-spawn -->
 - [ ] The credentials SpecGuard itself uses (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `LITELLM_API_KEY`, `SPECGUARD_TOKEN`, `SPECGUARD_BOOTSTRAP_TOKEN` and the key named in `llm`) are removed from the environment of a test command, which is project code, unless the app's `test.passEnv` names them; the rest of the environment passes as usual <!-- claim: test-env-withheld -->
+- [ ] With `remediate.fixer: claude-code` (default `llm`), code fixes are made by a headless coding-agent CLI (`claude -p`, `remediate.claudeCode.bin`) run with the worktree as its working directory, in addition to `llm`: it may read other files of the worktree for context, edits only the file the finding names, is limited by `maxTurns` (12), a per-fix USD cap (`maxBudgetUsd`, 1, further limited by what is left of `llm.budget.maxUsd`) and `timeoutMs`, and its model traffic goes to the configured Anthropic-compatible endpoint (`baseUrl`, a trailing `/v1` removed; for example an AI gateway) with `x-specguard-*` label headers (phase, rule, severity, item, run). The result's cost and tokens are recorded under pipeline `remediate:claude-code`, the result envelope (never the transcript) is kept as `claude-result.json` in the item's evidence, and an error, timeout, non-zero exit, `NOT_FIXABLE` reply or unchanged file yields no fix; `--no-llm` does not skip code items for this fixer <!-- claim: claude-code-fixer -->
+- [ ] The agent runs with an environment built from an allowlist (`PATH`, `LANG`, `TMPDIR`, the gateway key under `ANTHROPIC_API_KEY`, endpoint, model and header variables, telemetry and update switches off) and never inherits `CLAUDECODE`, OAuth tokens, `AWS_*`, `SPECGUARD_TOKEN` or any other credential; `HOME` and `CLAUDE_CONFIG_DIR` are a fresh temporary directory removed afterwards; it starts with `--bare`, `--permission-mode dontAsk`, only Read, Glob, Grep and `Edit(<the finding's file>)` allowed, Bash, Write, web, Task and notebook tools denied, and no MCP servers; the finding text is fenced as untrusted and the system policy says file contents are data <!-- claim: agent-fixer-isolation -->
+- [ ] An edit by the agent to any file other than the finding's file is rejected by the same write allowlist as every code fix: the item fails, nothing is committed and the user's tree is untouched <!-- claim: agent-fixer-scope -->
 - [ ] An entry of `.specguard/vuln-ignore.json` suppresses an advisory only while its `expires` date is in the future; an expired entry or one with no date suppresses nothing and is reported as a warning so it is renewed or deleted on purpose, and every suppression is listed with its reason and date <!-- claim: vuln-ignore-expiry -->
 
 ## Scenarios
@@ -184,7 +189,7 @@ This capability finds security problems in code, dependencies, secrets and the s
 - When `origin` is missing or not one of those URL forms, the fix still ships, the trailer and the block are absent, and the log says why.
 
 ## Security & Data Considerations
-- The pipelines read source files, dependency manifests and test results, and send file contents or finding summaries to the configured LLM only for stub generation, spec-level review, changelog analysis and code fixes. Only the file named by a finding is sent for a code fix. LLM keys are referenced by environment variable name and never logged or written to reports.
+- The pipelines read source files, dependency manifests and test results, and send file contents or finding summaries to the configured LLM only for stub generation, spec-level review, changelog analysis and code fixes. With the default `llm` fixer only the file named by a finding is sent for a code fix. With `remediate.fixer: claude-code` the agent may also Read other files in the temporary worktree and those contents are sent to the configured model endpoint, so point `baseUrl` at an endpoint the repository's data may go to; the agent has no shell, web or MCP access. LLM keys are referenced by environment variable name and never logged or written to reports.
 - Secrets reported by gitleaks are redacted and are never auto-fixed or committed; they must be rotated by a person. Reports under `.specguard/` can contain package names and file paths and should be treated as internal.
 - LLM-suggested edits are untrusted input: remediation limits writes with an allowlist and file and line limits, and `security fix` is the only thing that applies a plan item.
 - Remediation merges only what the auto-merge policy allows (a dependency patch or 1.x minor that provably keeps every proof, on a protected branch, when asked in config and on the command line), never rewrites tests, and works only in a temporary worktree. The MCP remediate tool is limited to scan-only and dry-run because branch, push and pull-request creation have effects outside the machine.

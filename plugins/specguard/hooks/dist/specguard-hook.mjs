@@ -7713,7 +7713,7 @@ async function loadConfig(cwd = process.cwd(), opts = {}) {
   configureLlm({ rootDir, llm: config2.llm });
   return config2;
 }
-var regexSource, gitRefName, gitRemoteName, notesRefName, insidePath, appSourcesSchema, appSecuritySchema, appConfigSchema, runnersSchema, llmTargetSchema, llmObjectSchema, llmSchema, triggersSchema, healSchema, matrixSchema, authProfileSchema, validateSchema, pathsSchema, featureStateSchema, remediateSchema, granularitySchema, testStrengthSchema, ruleSeverity, testabilityRuleId, testabilitySchema, coverageSchema, mutationSchema, proofStoreSchema, changeSchema, enforceSchema, hooksSchema, approvalsSchema, unrequestedSchema, ciSchema, configSchema, CONFIG_REL2;
+var regexSource, gitRefName, gitRemoteName, notesRefName, insidePath, appSourcesSchema, appSecuritySchema, appConfigSchema, runnersSchema, llmTargetSchema, llmObjectSchema, llmSchema, triggersSchema, healSchema, matrixSchema, authProfileSchema, validateSchema, pathsSchema, featureStateSchema, claudeCodeSchema, remediateSchema, granularitySchema, testStrengthSchema, ruleSeverity, testabilityRuleId, testabilitySchema, coverageSchema, mutationSchema, proofStoreSchema, changeSchema, enforceSchema, hooksSchema, approvalsSchema, unrequestedSchema, ciSchema, configSchema, CONFIG_REL2;
 var init_config = __esm({
   "src/core/config.ts"() {
     "use strict";
@@ -7933,7 +7933,19 @@ var init_config = __esm({
         excludedPathPattern: external_exports.string().optional()
       }).optional()
     }).passthrough();
+    claudeCodeSchema = external_exports.object({
+      bin: external_exports.string().optional(),
+      model: external_exports.string().optional(),
+      maxTurns: external_exports.number().int().positive().optional(),
+      maxBudgetUsd: external_exports.number().positive().optional(),
+      timeoutMs: external_exports.number().int().positive().optional(),
+      baseUrl: external_exports.string().optional(),
+      apiKeyEnv: external_exports.string().optional(),
+      extraHeaders: external_exports.record(external_exports.string()).optional()
+    }).passthrough();
     remediateSchema = external_exports.object({
+      fixer: external_exports.enum(["llm", "claude-code"]).optional(),
+      claudeCode: claudeCodeSchema.optional(),
       minSeverity: external_exports.enum(["critical", "high", "moderate", "low"]).optional(),
       allowMajor: external_exports.boolean().optional(),
       maxAdvisories: external_exports.number().int().positive().optional(),
