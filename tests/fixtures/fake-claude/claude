@@ -1,0 +1,43 @@
+#!/usr/bin/env node
+// Test double for the `claude` CLI. Copy it to a temp dir with a `fake.json` beside it:
+//   { "mode": "fix|not-fixable|edit-other-file|error|unchanged", "record": "<file to write argv/env/cwd to>" }
+// (A sidecar file is used because the fixer passes an allowlisted environment, so no test variable would arrive.)
+const fs = require('node:fs');
+const path = require('node:path');
+
+const cfg = JSON.parse(fs.readFileSync(path.join(path.dirname(fs.realpathSync(__filename)), 'fake.json'), 'utf8'));
+const argv = process.argv.slice(2);
+if (cfg.record) fs.writeFileSync(cfg.record, JSON.stringify({ argv, env: process.env, cwd: process.cwd() }, null, 2));
+
+const i = argv.indexOf('--allowedTools');
+const rule = argv.slice(i + 1).find((a) => /^Edit\(.*\)$/.test(a));
+const target = rule ? rule.slice(5, -1).replace(/\\(.)/g, '$1') : null;
+const out = (o) => process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 3, session_id: 'fake-session', total_cost_usd: 0.0123, usage: { input_tokens: 1000, output_tokens: 200 }, modelUsage: {}, ...o }) + '\n');
+
+if (cfg.mode === 'error') {
+  out({ subtype: 'error_max_turns', is_error: true, result: 'ran out of turns' });
+  process.exit(0);
+}
+if (cfg.mode === 'not-fixable') {
+  out({ result: 'NOT_FIXABLE' });
+  process.exit(0);
+}
+if (cfg.mode === 'crash') {
+  process.stderr.write('boom');
+  process.exit(3);
+}
+if (cfg.mode === 'unchanged') {
+  out({ result: 'looked, changed nothing' });
+  process.exit(0);
+}
+if (!target) {
+  out({ is_error: true, result: 'no Edit rule' });
+  process.exit(0);
+}
+if (cfg.mode === 'fix' || cfg.mode === 'edit-other-file') {
+  fs.appendFileSync(path.resolve(process.cwd(), target), '\n// fixed by fake claude\n');
+}
+if (cfg.mode === 'edit-other-file') {
+  fs.writeFileSync(path.resolve(process.cwd(), 'injected-by-agent.txt'), 'out of scope\n');
+}
+out({ result: 'fixed' });

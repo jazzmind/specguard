@@ -330,8 +330,23 @@ const featureStateSchema = z
   })
   .passthrough();
 
+const claudeCodeSchema = z
+  .object({
+    bin: z.string().optional(),
+    model: z.string().optional(),
+    maxTurns: z.number().int().positive().optional(),
+    maxBudgetUsd: z.number().positive().optional(),
+    timeoutMs: z.number().int().positive().optional(),
+    baseUrl: z.string().optional(),
+    apiKeyEnv: z.string().optional(),
+    extraHeaders: z.record(z.string()).optional(),
+  })
+  .passthrough();
+
 const remediateSchema = z
   .object({
+    fixer: z.enum(['llm', 'claude-code']).optional(),
+    claudeCode: claudeCodeSchema.optional(),
     minSeverity: z.enum(['critical', 'high', 'moderate', 'low']).optional(),
     allowMajor: z.boolean().optional(),
     maxAdvisories: z.number().int().positive().optional(),

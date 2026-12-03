@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { llmGenerateObject } from '../../core/llm.js';
 import type { SpecGuardConfig } from '../../core/types.js';
 import type { CodeFixer } from './apply.js';
+import { claudeCodeFixer } from './claude-code-fix.js';
 
 const FixSchema = z.object({
   fixable: z.boolean(),
@@ -33,4 +34,19 @@ export function llmCodeFixer(config: SpecGuardConfig): CodeFixer {
     });
     return out.fixable && out.content ? out.content : null;
   };
+}
+
+/** The configured code fixer: `remediate.fixer` `claude-code` runs the agent CLI, anything else the LLM layer. */
+export function resolveCodeFixer(config: SpecGuardConfig): CodeFixer {
+  const rc = config.remediate;
+  if (rc?.fixer === 'claude-code') {
+    const cc = rc.claudeCode ?? {};
+    return claudeCodeFixer({
+      ...cc,
+      model: cc.model ?? config.llm.model,
+      baseUrl: cc.baseUrl ?? config.llm.baseUrl,
+      apiKeyEnv: cc.apiKeyEnv ?? config.llm.apiKeyEnv,
+    });
+  }
+  return llmCodeFixer(config);
 }
