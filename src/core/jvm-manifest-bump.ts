@@ -75,6 +75,9 @@ function explains(oldLine: string, newLine: string, from: string, to: string): b
 /** Refusals are posted to the pull request, so manifest text quoted in one is cut to this many characters. */
 const MAX_QUOTE = 120;
 
+/** Whole refusal reasons are cut to this many characters, whatever text went into them. */
+const MAX_REASON = 600;
+
 /** At most `MAX_QUOTE` characters of manifest text, then `…` and how many were left out. */
 const quote = (text: string): string => (text.length <= MAX_QUOTE ? text : `${text.slice(0, MAX_QUOTE)}… (${text.length - MAX_QUOTE} more characters)`);
 
@@ -125,7 +128,10 @@ class Collector {
   /** One expected changed line per recognised change; a property or variable shared by several dependencies counts once. */
   private edits = new Map<string, (o: string, n: string) => boolean>();
 
-  refuse(reason: string, pkg?: string): void {
+  refuse(rawReason: string, rawPkg?: string): void {
+    // Whatever a caller built, a refusal stays small: it is posted to a pull request and copied into gate output.
+    const reason = rawReason.length > MAX_REASON ? `${rawReason.slice(0, MAX_REASON)}… (${rawReason.length - MAX_REASON} more characters)` : rawReason;
+    const pkg = rawPkg === undefined ? undefined : quote(rawPkg);
     const key = `${pkg ?? ''}|${reason}`;
     if (this.seen.has(key)) return;
     this.seen.add(key);
@@ -134,7 +140,7 @@ class Collector {
 
   /** A dependency on one side only is never a bump; a range on it is still named. */
   oneSided(kind: 'added' | 'removed', e: Entry): void {
-    this.refuse(`dependency ${e.pkg} was ${kind}`, e.pkg);
+    this.refuse(`dependency ${quote(e.pkg)} was ${kind}`, e.pkg);
     if (e.version !== undefined && isRange(e.version)) this.refuse(`it uses the version range or dynamic version ${quote(e.version)}`, e.pkg);
   }
 
@@ -374,23 +380,25 @@ function classifyPom(before: string, after: string, c: Collector, file: string):
 
   for (const [key, ea] of b.boms) {
     const eb = a.boms.get(key);
-    if (!eb) c.refuse(`BOM import ${ea.pkg} was added; the parser does not guess what versions a BOM changes`, ea.pkg);
-    else if (resolve(a, eb) !== resolve(b, ea)) c.refuse(`BOM import ${ea.pkg} changed (${quote(eb.version ?? 'no version')} to ${quote(ea.version ?? 'no version')}); the parser does not guess what versions a BOM changes`, ea.pkg);
+    if (!eb) c.refuse(`BOM import ${quote(ea.pkg)} was added; the parser does not guess what versions a BOM changes`, ea.pkg);
+    else if (resolve(a, eb) !== resolve(b, ea)) c.refuse(`BOM import ${quote(ea.pkg)} changed (${quote(eb.version ?? 'no version')} to ${quote(ea.version ?? 'no version')}); the parser does not guess what versions a BOM changes`, ea.pkg);
   }
-  for (const [key, eb] of a.boms) if (!b.boms.has(key)) c.refuse(`BOM import ${eb.pkg} was removed; the parser does not guess what versions a BOM changes`, eb.pkg);
+  for (const [key, eb] of a.boms) if (!b.boms.has(key)) c.refuse(`BOM import ${quote(eb.pkg)} was removed; the parser does not guess what versions a BOM changes`, eb.pkg);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
 // build.gradle and build.gradle.kts
 
-const DEP = /(['"])([\w.-]+):([\w.-]+):((?:[^'":@\s$]|\$\{[^}\n]*\}|\$(?!\{))+)((?:[:@][^'"\s]*)?)\1/g;
+const DEP = /(['"])([\w.-]+):([\w.-]+):((?:[^'":@\s$]|\$\{[^}'"\n]*\}|\$(?!\{))+)((?:[:@][^'"\s]*)?)\1/g;
 const DEP_WHOLE = new RegExp(`^(?:${DEP.source})$`);
 const COORD = /(['"])([\w.-]+):([\w.-]+):([^'"\n]*)\1/g;
 const PLATFORM = /\b(enforcedPlatform|platform)\s*\(\s*(['"])([^'"]*)\2\s*\)/g;
-const CONSTRAINT = /\b(strictly|require|prefer)\s*(?:\(\s*)?(['"])([^'"]*)\2|\brejectAll\s*\(/g;
+const CONSTRAINT = /\b(strictly|require|prefer)\s*(?:\(\s*)?(['"])([^'"\n]*)\2|\brejectAll\s*\(/g;
 const ASSIGN = /\b(\w+)\s*=\s*(['"])([^'"\n]*)\2|\bextra\s*\[\s*(['"])(\w+)\4\s*\]\s*=\s*(['"])([^'"\n]*)\6/g;
 
 interface Gradle {
+  /** A `/*` was found inside a block comment. */
+  nestedComment: boolean;
   vars: Map<string, Set<string>>;
   deps: Map<string, Entry>;
   platforms: Map<string, string>;
@@ -403,8 +411,9 @@ interface Gradle {
  * Replaces every `//` line comment and block comment with spaces, keeping each newline so line numbers do not
  * move. One forward pass; a quote opens a string only until the end of its line, and `//` or `/*` inside a string is text.
  */
-function blankComments(src: string): string {
+function blankComments(src: string, kotlin: boolean): { text: string; nested: boolean } {
   let out = '';
+  let nested = false;
   let at = 0;
   let i = 0;
   const blank = (to: number): void => {
@@ -421,16 +430,28 @@ function blankComments(src: string): string {
       const nl = src.indexOf('\n', i);
       blank(nl === -1 ? src.length : nl);
     } else if (ch === '/' && src[i + 1] === '*') {
-      const end = src.indexOf('*/', i + 2);
-      blank(end === -1 ? src.length : end + 2);
+      // Kotlin block comments nest and Groovy ones do not; a `/*` inside either is ambiguous, so it is flagged and refused.
+      let depth = 1;
+      let j = i + 2;
+      while (j < src.length && depth > 0) {
+        if (src[j] === '/' && src[j + 1] === '*') {
+          nested = true;
+          if (kotlin) depth += 1;
+          j += 2;
+        } else if (src[j] === '*' && src[j + 1] === '/') {
+          depth -= 1;
+          j += 2;
+        } else j += 1;
+      }
+      blank(depth > 0 ? src.length : j);
     } else i += 1;
   }
-  return out + src.slice(at);
+  return { text: out + src.slice(at), nested };
 }
 
-function readGradle(raw: string): Gradle {
-  const src = blankComments(raw);
-  const g: Gradle = { vars: new Map(), deps: new Map(), platforms: new Map(), constraints: [], unreadable: [] };
+function readGradle(raw: string, kotlin: boolean): Gradle {
+  const { text: src, nested } = blankComments(raw, kotlin);
+  const g: Gradle = { nestedComment: nested, vars: new Map(), deps: new Map(), platforms: new Map(), constraints: [], unreadable: [] };
   for (const m of src.matchAll(ASSIGN)) {
     const name = m[1] ?? m[5];
     const value = m[3] ?? m[7];
@@ -446,7 +467,7 @@ function readGradle(raw: string): Gradle {
     at = m.index + m[0].length;
   }
   rest += src.slice(at);
-  for (const m of src.matchAll(CONSTRAINT)) g.constraints.push(m[1] ? `${m[1]}("${m[3]}")` : 'rejectAll');
+  for (const m of src.matchAll(CONSTRAINT)) g.constraints.push(m[1] ? `${m[1]}("${quote(m[3]!)}")` : 'rejectAll');
   for (const m of rest.matchAll(COORD)) if (!DEP_WHOLE.test(m[0])) g.unreadable.push(m[4]!);
   const count = new Map<string, number>();
   for (const m of rest.matchAll(DEP)) {
@@ -458,9 +479,10 @@ function readGradle(raw: string): Gradle {
   return g;
 }
 
-function classifyGradle(before: string, after: string, c: Collector): void {
-  const a = readGradle(before);
-  const b = readGradle(after);
+function classifyGradle(before: string, after: string, c: Collector, kotlin: boolean): void {
+  const a = readGradle(before, kotlin);
+  const b = readGradle(after, kotlin);
+  if (a.nestedComment || b.nestedComment) return c.refuse('a block comment contains another /*, which Groovy and Kotlin read differently, so the parser does not guess what is commented out');
 
   const resolver = (g: Gradle, pkg: string, touched: string[] = []) => (value: string): string | undefined => {
     let bad = false;
@@ -569,7 +591,7 @@ export function classifyJvmManifest(file: string, before: string, after: string)
         c.refuse(`${file} has a line longer than ${MAX_GRADLE_LINE} characters, so the parser does not read it`);
         return { changes: c.changes, refusals: c.refusals };
       }
-      classifyGradle(before, after, c);
+      classifyGradle(before, after, c, name.endsWith('.kts'));
     }
     if (c.changes.length > 0 && c.refusals.length === 0) c.accountForEdits(file, before, after);
     return c.finish(file, before, after);

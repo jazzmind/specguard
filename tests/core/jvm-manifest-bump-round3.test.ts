@@ -1,0 +1,101 @@
+import { describe, expect, it } from 'vitest';
+
+import { autoMergeDecision, type AutoMergeInput } from '../../src/core/auto-merge-policy.js';
+import { classifyJvmManifest, worstJvmBump } from '../../src/core/jvm-manifest-bump.js';
+
+const LIMIT = 1_500;
+const lens = (r: ReturnType<typeof classifyJvmManifest>): number[] => r.refusals.flatMap((x) => [x.reason.length, x.package?.length ?? 0]);
+const live = 'dependencies {\n  implementation "g:a:1.0.0"\n}\n';
+
+const base: AutoMergeInput = {
+  configEnabled: true,
+  flag: true,
+  changeType: 'dependency',
+  changedFiles: ['build.gradle'],
+  candidate: { package: 'g:a', fromVersion: '1.0.0', toVersion: '1.0.1', bump: 'patch', advisoryIds: ['GHSA-1'], advisorySources: ['osv-scanner'] },
+  findingGone: { scannedHead: 'abc123', remaining: [], scannedSources: ['osv-scanner'] },
+  shippedHead: 'abc123',
+  baseCommit: 'b'.repeat(40),
+  startedFrom: 'b'.repeat(40),
+  intentApproved: { claims: ['capabilities/a#one'], unapproved: [] },
+  lockfiles: [],
+  trustRung: 'minor',
+  verdict: 'PRESERVED',
+  verdictReasons: [],
+  selectedTests: 3,
+  layersNotReproven: [],
+  risk: 'low',
+  breaking: false,
+};
+
+describe('nested block comments are refused', () => {
+  const kts = (v: string): string => `dependencies {\n  /* /* */ implementation("g:z:${v}") */\n}\n`;
+  const ktsLive = (v: string): string => `dependencies {\n  implementation("g:a:1.0.0")\n  /* /* */ implementation("g:z:${v}") */\n}\n`;
+  // [claims: capabilities/jvm-manifest-bumps#gradle-comments-ignored]
+  it('kts nested comment alone is not a patch bump', () => {
+    const r = classifyJvmManifest('build.gradle.kts', kts('1.0.0'), kts('1.0.1'));
+    expect(r.changes).toEqual([]);
+    expect(r.refusals.length).toBeGreaterThan(0);
+    expect(worstJvmBump([r]).bump).toBe('unknown');
+  });
+  // [claims: capabilities/jvm-manifest-bumps#gradle-comments-ignored]
+  it('kts nested comment next to a live dependency is refused', () => {
+    const r = classifyJvmManifest('build.gradle.kts', ktsLive('1.0.0'), ktsLive('1.0.1'));
+    expect(worstJvmBump([r]).bump).toBe('unknown');
+    expect(r.refusals[0]!.reason).toMatch(/block comment contains another/);
+  });
+  // [claims: capabilities/jvm-manifest-bumps#gradle-comments-ignored]
+  it('groovy nested /* is refused too', () => {
+    const g = (v: string): string => `dependencies {\n  implementation "g:a:1.0.0"\n  /* a /* b */\n  implementation "g:a:${v}"\n}\n`;
+    expect(worstJvmBump([classifyJvmManifest('build.gradle', g('1.0.0'), g('1.0.1'))]).bump).toBe('unknown');
+  });
+  // [claims: capabilities/jvm-manifest-bumps#gradle-comments-ignored]
+  it('a plain block comment is still ignored', () => {
+    const g = (v: string): string => `/* note */\ndependencies {\n  implementation "g:a:${v}"\n}\n`;
+    expect(worstJvmBump([classifyJvmManifest('build.gradle', g('1.0.0'), g('1.0.1'))]).bump).toBe('patch');
+  });
+});
+
+describe('refusal text is capped everywhere', () => {
+  // [claims: capabilities/jvm-manifest-bumps#refusal-quote-capped]
+  it('an unterminated strictly(" followed by a huge multi-line body', () => {
+    const body = 'strictly("' + ('x'.repeat(3000) + '\n').repeat(300) + '")\n';
+    const r = classifyJvmManifest('build.gradle', live, live + body);
+    expect(Math.max(...lens(r))).toBeLessThan(LIMIT);
+  });
+  // [claims: capabilities/jvm-manifest-bumps#refusal-quote-capped]
+  it('a long constraint on one line is quoted', () => {
+    const r = classifyJvmManifest('build.gradle', live, live + `strictly("${'y'.repeat(3000)}")\n`);
+    expect(r.refusals.length).toBeGreaterThan(0);
+    expect(Math.max(...lens(r))).toBeLessThan(LIMIT);
+  });
+  // [claims: capabilities/jvm-manifest-bumps#refusal-quote-capped]
+  it('a 500 KB group id in gradle.lockfile', () => {
+    const r = classifyJvmManifest('gradle.lockfile', 'g:a:1.0.0=c\n', 'g:a:1.0.0=c\n' + 'A'.repeat(500_000) + ':b:1.0=c\n');
+    expect(r.refusals.length).toBeGreaterThan(0);
+    expect(Math.max(...lens(r))).toBeLessThan(LIMIT);
+    expect(worstJvmBump([r]).reasons.every((x) => x.length < LIMIT * 2)).toBe(true);
+  });
+  // [claims: capabilities/jvm-manifest-bumps#refusal-quote-capped]
+  it('a 500 KB groupId in pom.xml', () => {
+    const pom = (d: string): string => `<project><dependencies>${d}</dependencies></project>`;
+    const dep = `<dependency><groupId>${'G'.repeat(500_000)}</groupId><artifactId>a</artifactId><version>1.0</version></dependency>`;
+    const r = classifyJvmManifest('pom.xml', pom(''), pom(dep));
+    expect(r.refusals.length).toBeGreaterThan(0);
+    expect(Math.max(...lens(r))).toBeLessThan(LIMIT);
+  });
+  // [claims: capabilities/jvm-manifest-bumps#refusal-quote-capped]
+  it('a 3,900 character Gradle coordinate group', () => {
+    const r = classifyJvmManifest('build.gradle', live, live + `  implementation "${'G'.repeat(3900)}:a:1.0"\n`);
+    expect(r.refusals.length).toBeGreaterThan(0);
+    expect(Math.max(...lens(r))).toBeLessThan(LIMIT);
+  });
+  // [claims: capabilities/jvm-manifest-bumps#refusal-quote-capped]
+  it('the gate failed text is bounded', () => {
+    const lock = (d: string): string => 'g:a:1.0.0=c\n' + d;
+    const jvmManifests = [{ file: 'gradle.lockfile', before: lock(''), after: lock('A'.repeat(500_000) + ':b:1.0=c\n') }];
+    const d = autoMergeDecision({ ...base, changedFiles: ['gradle.lockfile'], jvmManifests });
+    expect(d.eligible).toBe(false);
+    expect(Math.max(...d.failed.map((x) => x.length))).toBeLessThan(LIMIT * 2);
+  });
+});
