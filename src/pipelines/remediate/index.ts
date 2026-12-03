@@ -12,6 +12,7 @@ import path from 'node:path';
 
 import type { Advisory, Severity } from '../../core/advisory.js';
 import { meetsThreshold, SEVERITIES } from '../../core/advisory.js';
+import { testId } from '../../core/behavior-verdict.js';
 import { detectDependencyAdvisories } from '../../core/ecosystems/index.js';
 import { defaultRunner } from '../../core/ecosystems/types.js';
 import { labelsFromEnv, type CallLabels } from '../../core/gateway-labels.js';
@@ -50,6 +51,7 @@ import { renderPrBody } from './report.js';
 import { importingFiles, loadRegistryAt, selectTests, specsForFiles, type Selection } from './select-tests.js';
 import { armAutoMerge, ship } from './ship.js';
 import { autoMergeDecision } from '../../core/auto-merge-policy.js';
+import { baseFactsFrom, findingGoneFrom, intentApprovedFromRepo, lockfilesFromDiff, manifestsFromDiff, sourcesOfAdvisories } from './gate-inputs.js';
 import { installProject, projectEcosystems } from './steps.js';
 import { resolveUserLedger } from './ledger.js';
 import { verifyPatched } from './verify.js';
@@ -400,12 +402,15 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
     const selection: Selection = selectTests(c.baseline.tests, imports, specKeys);
     rep.selectedTests = { claimTagged: selection.claimTagged, importing: selection.importing, total: selection.ids.length, files: selection.files };
 
+    // What the re-detection saw, and whether every detector ran: the auto-merge gate needs both.
+    let redetected: { advisories: Advisory[]; complete: boolean; sources: string[] } | undefined;
     const redetect = async (): Promise<Advisory[]> => {
       if (item.changeType === 'code') {
         const after = await (deps.sast ?? ((d: string) => sast.run(d, undefined, { disableNosem: true })))(projectDir);
         return after.findings.map((f) => pseudoAdvisory({ kind: 'sast', ruleId: f.ruleId, path: path.relative(wt!.dir, path.resolve(projectDir, f.path.replace(/^\/src\//, ''))).split(path.sep).join('/'), message: f.message, severity: ((): Severity => (f.severity?.toUpperCase() === 'ERROR' ? 'high' : f.severity?.toUpperCase() === 'WARNING' ? 'moderate' : 'low'))() }));
       }
       const det = await detectDependencyAdvisories(projectDir, { run: deps.run, useOsv: cfg.osv });
+      redetected = { advisories: det.advisories, complete: det.warnings.length === 0 && det.sources.length > 0, sources: det.sources };
       return det.advisories;
     };
 
@@ -507,14 +512,27 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
     rep.pr = { url: shipped.prUrl, draft: shipped.draft, pushed: shipped.pushed, recorded: Boolean(opts.pr) };
     rep.layersLost = out.layersLost;
     if (shipped.pushed && shipped.prUrl && !shipped.draft && opts.autoMerge) {
+      const changedPaths = rep.changedFiles.map((f) => f.path);
+      const selectedIds = new Set(selection.ids);
+      // Approvals, the trust rung and the lockfile baseline come from the base branch's commit, never from the invoking working tree.
+      const baseFacts = baseFactsFrom(deps.git, c.gitTop, wt.dir, c.relRoot, c.config, shipped.base ?? '', shipped.commit);
+      const intentApproved = await intentApprovedFromRepo({ ...c.config, rootDir: root }, c.baseline.tests.filter((t) => selectedIds.has(testId(t))), baseFacts?.history);
       const decision = autoMergeDecision({
-        configEnabled: cfg.autoMerge?.enabled === true,
+        configEnabled: baseFacts?.autoMerge.enabled === true,
         flag: opts.autoMerge === true,
         changeType: item.changeType,
-        changedFiles: rep.changedFiles.map((f) => f.path),
-        candidate: item.candidate,
-        denyPackages: cfg.autoMerge?.denyPackages,
-        allowMinor: cfg.autoMerge?.allowMinor,
+        changedFiles: changedPaths,
+        candidate: { ...item.candidate, advisoryIds: item.advisories.flatMap((a) => [a.id, ...a.aliases]), advisorySources: sourcesOfAdvisories(item.advisories) },
+        shippedHead: shipped.commit,
+        findingGone: findingGoneFrom(redetected, shipped.commit),
+        intentApproved,
+        baseCommit: baseFacts?.baseCommit,
+        startedFrom: baseFacts?.startedFrom,
+        lockfiles: baseFacts ? lockfilesFromDiff(deps.git, wt.dir, baseFacts.baseCommit, shipped.commit, changedPaths) : undefined,
+        manifests: baseFacts ? manifestsFromDiff(deps.git, wt.dir, baseFacts.baseCommit, shipped.commit, changedPaths) : undefined,
+        trustRung: baseFacts?.trustRung,
+        denyPackages: baseFacts?.autoMerge.denyPackages,
+        allowMinor: baseFacts?.autoMerge.allowMinor,
         verdict: out.verdict.verdict,
         verdictReasons: out.verdict.reasons.map((r) => `${r.kind}: ${r.detail}`),
         selectedTests: rep.selectedTests.total,
@@ -524,15 +542,16 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
       });
       rep.autoMerge = { eligible: decision.eligible, armed: false, reasons: decision.failed };
       if (decision.eligible) {
-        const armed = armAutoMerge(deps.gh, wt.dir, shipped.prUrl, shipped.base ?? cfg.baseBranch ?? 'main');
+        const armed = armAutoMerge(deps.gh, wt.dir, shipped.prUrl, shipped.base ?? '', shipped.repo);
         rep.autoMerge.armed = armed.armed;
         if (!armed.armed && armed.reason) rep.autoMerge.reasons.push(armed.reason);
       }
       const note = rep.autoMerge.armed
         ? 'Auto-merge is armed: GitHub merges this pull request when its required checks pass. Every proof was shown to hold again in every layer it was proven in.'
         : `Auto-merge was not armed, so a person merges this one:\n${rep.autoMerge.reasons.map((r) => `- ${r}`).join('\n')}`;
-      deps.gh(['pr', 'comment', shipped.prUrl, '--body', `**SpecGuard auto-merge policy**\n\n${note}`], wt.dir); // best effort: the decision is also in the report
+      deps.gh(['pr', 'comment', shipped.prUrl, '--body', `**SpecGuard auto-merge policy**\n\n${note}`, ...(shipped.repo ? ['--repo', shipped.repo] : [])], wt.dir); // best effort: the decision is also in the report
       c.log(`[auto-merge] ${item.branch}: ${rep.autoMerge.armed ? 'armed' : `not armed (${rep.autoMerge.reasons[0] ?? 'not eligible'})`}`);
+      if (!rep.autoMerge.armed) for (const r of rep.autoMerge.reasons.slice(1)) c.log(`[auto-merge] ${item.branch}: ${r}`);
     }
     c.log(shipped.pushed ? `[pr] ${item.branch}: ${shipped.draft ? 'draft ' : ''}PR ${shipped.prUrl ?? 'created'}` : `[branch] ${item.branch}: committed ${shipped.commit.slice(0, 8)} (not pushed)`);
     return rep;
