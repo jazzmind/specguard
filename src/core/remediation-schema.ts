@@ -15,7 +15,7 @@
  *
  * Spec: specs/capabilities/security-and-remediation.md
  */
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 export const SEVERITY_LEVELS = ['critical', 'high', 'moderate', 'low', 'info'] as const;
 export type PlanSeverity = (typeof SEVERITY_LEVELS)[number];

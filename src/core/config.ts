@@ -78,7 +78,7 @@ const appSecuritySchema = z
     enabled: z.boolean(),
     paths: z.array(z.string()).optional(),
   })
-  .passthrough();
+  .loose();
 
 const appConfigSchema = z
   .object({
@@ -103,7 +103,7 @@ const appConfigSchema = z
         timeoutMs: z.number().int().positive().optional(),
         image: z.string().optional(),
         passEnv: z.array(z.string()).optional(),
-        layers: z.record(z.enum(TEST_LAYERS), z.array(z.string())).optional(),
+        layers: z.partialRecord(z.enum(TEST_LAYERS), z.array(z.string())).optional(),
         conditional: z.array(regexSource).optional(),
         coverage: z
           .object({
@@ -111,7 +111,7 @@ const appConfigSchema = z
             reports: z.array(z.string().min(1)).min(1),
             format: z.enum(['auto', ...COVERAGE_FORMATS]).optional(),
           })
-          .passthrough()
+          .loose()
           .optional(),
         suites: z
           .array(
@@ -125,16 +125,16 @@ const appConfigSchema = z
                 resultsFile: z.string().optional(),
                 timeoutMs: z.number().int().positive().optional(),
               })
-              .passthrough(),
+              .loose(),
           )
           .optional(),
       })
-      .passthrough()
+      .loose()
       .optional(),
     stripPrefix: z.union([z.string(), z.array(z.string())]).optional(),
     entryPoints: z.array(z.string()).optional(),
   })
-  .passthrough();
+  .loose();
 
 const runnersSchema = z
   .object({
@@ -142,7 +142,7 @@ const runnersSchema = z
     semgrep: z.string().optional(),
     testRunner: z.string().optional(),
   })
-  .passthrough();
+  .loose();
 
 const llmTargetSchema = z
   .object({
@@ -150,7 +150,7 @@ const llmTargetSchema = z
     model: z.string(),
     apiKeyEnv: z.string().optional(),
   })
-  .passthrough();
+  .loose();
 
 /**
  * The whole `llm` block is optional. Without it a project uses Anthropic with `ANTHROPIC_API_KEY`, and inside a
@@ -175,7 +175,7 @@ const llmObjectSchema = z
             tier: z.enum(['fast', 'frontier']).optional(),
             fallback: z.array(llmTargetSchema).optional(),
           })
-          .passthrough(),
+          .loose(),
       )
       .optional(),
     fallback: z.array(llmTargetSchema).optional(),
@@ -190,17 +190,17 @@ const llmObjectSchema = z
         maxTokens: z.number().int().positive().optional(),
         maxCalls: z.number().int().positive().optional(),
       })
-      .passthrough()
+      .loose()
       .optional(),
     pricing: z.record(z.string(), z.object({ inputPerMTok: z.number().min(0), outputPerMTok: z.number().min(0) })).optional(),
     allowImages: z.boolean().optional(),
-    replay: z.object({ dir: z.string().optional(), record: z.boolean().optional() }).passthrough().optional(),
+    replay: z.object({ dir: z.string().optional(), record: z.boolean().optional() }).loose().optional(),
   })
-  .passthrough();
+  .loose();
 
 const llmSchema = llmObjectSchema
   .transform((l) => ({ ...l, apiKeyEnv: l.apiKeyEnv ?? DEFAULT_KEY_ENV[l.provider] ?? 'ANTHROPIC_API_KEY' }))
-  .default({});
+  .prefault({});
 
 const triggersSchema = z
   .object({
@@ -209,21 +209,21 @@ const triggersSchema = z
     onPR: z.boolean().optional(),
     healAfterGenerate: z.boolean().optional(),
   })
-  .passthrough();
+  .loose();
 
 const healSchema = z
   .object({
     maxRetries: z.number(),
     testCommand: z.string(),
   })
-  .passthrough();
+  .loose();
 
 const matrixSchema = z
   .object({
     format: z.string(),
     output: z.string(),
   })
-  .passthrough();
+  .loose();
 
 const authProfileSchema = z
   .object({
@@ -244,11 +244,11 @@ const authProfileSchema = z
     tokenPrefix: z.string().optional(),
     scriptPath: z.string().optional(),
   })
-  .passthrough()
+  .loose()
   .superRefine((profile, ctx) => {
     const strategy = profile.strategy ?? 'form';
     const need = (ok: boolean, message: string) => {
-      if (!ok) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `auth profile '${profile.name}': ${message}` });
+      if (!ok) ctx.addIssue({ code: 'custom', message: `auth profile '${profile.name}': ${message}` });
     };
     if (strategy === 'form') {
       need(Boolean(profile.loginUrl && profile.usernameEnvVar && profile.passwordEnvVar), 'strategy form needs loginUrl, usernameEnvVar and passwordEnvVar');
@@ -277,7 +277,7 @@ const validateSchema = z
         allow: z.array(z.string()).optional(),
         allowOutbound: z.boolean().optional(),
       })
-      .passthrough()
+      .loose()
       .optional(),
     redaction: z
       .object({
@@ -286,10 +286,10 @@ const validateSchema = z
         blankSelectors: z.array(z.string()).optional(),
         hookPath: z.string().optional(),
       })
-      .passthrough()
+      .loose()
       .optional(),
   })
-  .passthrough();
+  .loose();
 
 const pathsSchema = z
   .object({
@@ -299,7 +299,7 @@ const pathsSchema = z
     e2eTests: z.string().optional(),
     proofLedger: z.string().optional(),
   })
-  .passthrough();
+  .loose();
 
 const featureStateSchema = z
   .object({
@@ -326,7 +326,7 @@ const featureStateSchema = z
       })
       .optional(),
   })
-  .passthrough();
+  .loose();
 
 const remediateSchema = z
   .object({
@@ -348,17 +348,17 @@ const remediateSchema = z
     strictUnexercised: z.boolean().optional(),
     autoMerge: z
       .object({ enabled: z.boolean().optional(), denyPackages: z.array(z.string()).optional(), allowMinor: z.boolean().optional() })
-      .passthrough()
+      .loose()
       .optional(),
   })
-  .passthrough();
+  .loose();
 
 const granularitySchema = z
   .object({
     target: z.tuple([z.number().int().min(1), z.number().int().min(1)]).optional(),
     maxCapabilities: z.number().int().min(1).optional(),
   })
-  .passthrough();
+  .loose();
 
 const testStrengthSchema = z
   .object({
@@ -366,7 +366,7 @@ const testStrengthSchema = z
     assertHelpers: z.array(z.string().min(1)).optional(),
     snapshotIsWeak: z.boolean().optional(),
   })
-  .passthrough();
+  .loose();
 
 const ruleSeverity = z.enum(['off', 'warn', 'error']);
 const testabilityRuleId = z.string().refine(isTestabilityRuleId, { message: 'not a testability rule id' });
@@ -380,14 +380,14 @@ const testabilitySchema = z
     maxWords: z.number().int().min(1).optional(),
     waive: z.record(z.string(), z.array(testabilityRuleId)).optional(),
   })
-  .passthrough();
+  .loose();
 
 const coverageSchema = z
   .object({
     pathPrefixes: z.array(z.string().min(1)).optional(),
     sourceRoots: z.array(z.string().min(1)).optional(),
   })
-  .passthrough();
+  .loose();
 
 const mutationSchema = z
   .object({
@@ -397,7 +397,7 @@ const mutationSchema = z
     attribution: z.enum(['full', 'first-kill']).optional(),
     command: z.string().min(1).optional(),
   })
-  .passthrough();
+  .loose();
 
 // Phase 3 blocks. Each block is optional, so a config without it parses to exactly what it did before; inside a block,
 // every field has its default (the same constants the consumers fall back to when the block is absent).
@@ -412,7 +412,7 @@ const proofStoreSchema = z
     autoFetch: z.enum(PROOF_STORE_AUTOFETCH).default(PROOF_STORE_DEFAULTS.autoFetch),
     pruneDays: z.number().int().min(1).default(PROOF_STORE_DEFAULTS.pruneDays),
   })
-  .passthrough();
+  .loose();
 
 const changeSchema = z
   .object({
@@ -421,21 +421,21 @@ const changeSchema = z
     requireChangeRecord: z.boolean().default(CHANGE_DEFAULTS.requireChangeRecord),
     worktreeLinks: z.array(insidePath).optional(),
   })
-  .passthrough();
+  .loose();
 
 const enforceSchema = z
   .object({
     default: z.enum(ENFORCE_LEVELS).default(ENFORCE_DEFAULTS.default),
     newCapabilities: z.enum(ENFORCE_LEVELS).optional(),
   })
-  .passthrough();
+  .loose();
 
 const hooksSchema = z
   .object({
     onError: z.enum(HOOK_ON_ERROR).default(HOOKS_DEFAULTS.onError),
     bashGuard: z.boolean().default(HOOKS_DEFAULTS.bashGuard),
   })
-  .passthrough();
+  .loose();
 
 const approvalsSchema = z
   .object({
@@ -444,19 +444,19 @@ const approvalsSchema = z
         requireReview: z.enum(APPROVAL_REQUIRE_REVIEW).default(APPROVALS_CI_DEFAULTS.requireReview),
         allowSelf: z.boolean().default(APPROVALS_CI_DEFAULTS.allowSelf),
       })
-      .passthrough()
+      .loose()
       .optional(),
   })
-  .passthrough();
+  .loose();
 
-const unrequestedSchema = z.object({ severity: z.enum(UNREQUESTED_SEVERITY).default(UNREQUESTED_DEFAULTS.severity) }).passthrough();
+const unrequestedSchema = z.object({ severity: z.enum(UNREQUESTED_SEVERITY).default(UNREQUESTED_DEFAULTS.severity) }).loose();
 
-const ciSchema = z.object({ capabilityCoverage: z.boolean().default(CI_DEFAULTS.capabilityCoverage) }).passthrough();
+const ciSchema = z.object({ capabilityCoverage: z.boolean().default(CI_DEFAULTS.capabilityCoverage) }).loose();
 
 const configSchema = z
   .object({
     granularity: granularitySchema.optional(),
-    history: z.object({ failOnIntentGap: z.boolean().optional() }).passthrough().optional(),
+    history: z.object({ failOnIntentGap: z.boolean().optional() }).loose().optional(),
     contractMappings: z
       .object({
         file: z.string().optional(),
@@ -495,7 +495,7 @@ const configSchema = z
         strict: z.boolean().optional(),
         minDiffCoverage: z.number().min(0).max(100).optional(),
       })
-      .passthrough()
+      .loose()
       .optional(),
     testStrength: testStrengthSchema.optional(),
     testability: testabilitySchema.optional(),
@@ -509,7 +509,7 @@ const configSchema = z
     unrequested: unrequestedSchema.optional(),
     ci: ciSchema.optional(),
     featureState: featureStateSchema.optional(),
-    auth: z.object({ profiles: z.array(authProfileSchema) }).passthrough().optional(),
+    auth: z.object({ profiles: z.array(authProfileSchema) }).loose().optional(),
     validate: validateSchema.optional(),
     extends: z.string().optional(),
     paths: pathsSchema.optional(),
@@ -521,14 +521,14 @@ const configSchema = z
     matrix: matrixSchema.optional(),
     remediate: remediateSchema.optional(),
   })
-  .passthrough();
+  .loose();
 
 /** Relative path from a repo root to the config file. */
 const CONFIG_REL = path.join('.specguard', 'config.json');
 
 /** Format a ZodError into a readable single-line message. */
 function formatZodError(err: z.ZodError): string {
-  return err.errors
+  return err.issues
     .map((e) => {
       const where = e.path.length > 0 ? e.path.join('.') : '(root)';
       return `${where}: ${e.message}`;

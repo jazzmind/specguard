@@ -78,6 +78,7 @@ history:
   - 2026-11-03-project-link-from-vs-code-recover-unpars
   - 2026-11-06-ignore-block-covers-nested-repos-in-over
   - 2026-11-11-model-calls-can-use-cursor-xai-bedrock-i
+  - 2026-12-03-migrate-zod-3-to-zod-4
 ---
 
 # Platform Foundation

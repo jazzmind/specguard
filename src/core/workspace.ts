@@ -127,7 +127,7 @@ const repoSchema = z
     description: z.string().optional(),
     ...unitStateFields,
   })
-  .passthrough();
+  .loose();
 
 const unitSchema = z
   .object({
@@ -137,10 +137,10 @@ const unitSchema = z
     description: z.string().optional(),
     packageName: z.string().optional(),
     ecosystem: z.enum(['js', 'python', 'go', 'rust']).optional(),
-    test: z.object({ command: z.string().optional(), framework: z.string().optional() }).passthrough().optional(),
+    test: z.object({ command: z.string().optional(), framework: z.string().optional() }).loose().optional(),
     ...unitStateFields,
   })
-  .passthrough();
+  .loose();
 
 const sourceSchema = z
   .object({
@@ -149,7 +149,7 @@ const sourceSchema = z
     autoIgnoreUnconfigured: z.boolean().default(true),
     syncedAt: z.string().optional(),
   })
-  .passthrough();
+  .loose();
 
 const workspaceSchema = z
   .object({
@@ -162,10 +162,10 @@ const workspaceSchema = z
     source: sourceSchema.optional(),
     server: z
       .object({ workspace: z.string().optional(), projects: z.record(z.string(), z.string()).optional() })
-      .passthrough()
+      .loose()
       .optional(),
   })
-  .passthrough();
+  .loose();
 
 /** Relative path from workspace root to the manifest file. */
 export const WORKSPACE_REL = path.join('.specguard', 'workspace.json');
@@ -192,7 +192,7 @@ async function findWorkspaceDir(start: string): Promise<string | null> {
 
 /** Format a ZodError into a readable single-line message. */
 function formatZodError(err: z.ZodError): string {
-  return err.errors
+  return err.issues
     .map((e) => {
       const where = e.path.length > 0 ? e.path.join('.') : '(root)';
       return `${where}: ${e.message}`;

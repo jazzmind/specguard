@@ -220,7 +220,7 @@ export class Api {
       try {
         parsed = WorkspaceBodySchema.parse(JSON.parse(req.body ?? ''));
       } catch (err) {
-        return json(400, { error: err instanceof z.ZodError ? err.errors.map((e) => `${e.path.join('.') || '(body)'}: ${e.message}`).join('; ') : 'the body is not valid JSON' });
+        return json(400, { error: err instanceof z.ZodError ? err.issues.map((e) => `${e.path.join('.') || '(body)'}: ${e.message}`).join('; ') : 'the body is not valid JSON' });
       }
       const def: WorkspaceDef = { name, ...(parsed.description ? { description: parsed.description } : {}), projects: parsed.projects, updatedAt: new Date().toISOString(), updatedBy: req.identity?.user ?? 'unknown' };
       await store.put(def);

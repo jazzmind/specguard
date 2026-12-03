@@ -6,7 +6,7 @@
  * Spec: specs/capabilities/team-server.md
  */
 import { createHash } from 'node:crypto';
-import { z } from 'zod/v4';
+import { z } from 'zod';
 
 import { RemediationPlanSchema } from './remediation-schema.js';
 import { GATE_RUNNER_KINDS, HOST_LABEL } from './runner.js';

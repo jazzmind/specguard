@@ -697,19 +697,19 @@
   },
   "config/err-no-apps": {
     "ok": false,
-    "error": "Invalid config: apps: Required"
+    "error": "Invalid config: apps: Invalid input: expected array, received undefined"
   },
   "config/err-empty-apps": {
     "ok": false,
-    "error": "Invalid config: apps: Array must contain at least 1 element(s)"
+    "error": "Invalid config: apps: Too small: expected array to have >=1 items"
   },
   "config/err-app-fields": {
     "ok": false,
-    "error": "Invalid config: apps.0.name: Expected string, received number; apps.0.repo: Required; apps.0.specDir: Required; apps.0.sources: Required; apps.0.framework: Required; apps.0.testOutput: Required"
+    "error": "Invalid config: apps.0.name: Invalid input: expected string, received number; apps.0.repo: Invalid input: expected string, received undefined; apps.0.specDir: Invalid input: expected string, received undefined; apps.0.sources: Invalid input: expected object, received undefined; apps.0.framework: Invalid input: expected string, received undefined; apps.0.testOutput: Invalid input: expected string, received undefined"
   },
   "config/err-bad-enum": {
     "ok": false,
-    "error": "Invalid config: hooks.onError: Invalid enum value. Expected 'allow' | 'deny', received 'nope'; remediate.sandbox: Invalid enum value. Expected 'local' | 'docker', received 'vm'"
+    "error": "Invalid config: hooks.onError: Invalid option: expected one of \"allow\"|\"deny\"; remediate.sandbox: Invalid option: expected one of \"local\"|\"docker\""
   },
   "config/err-bad-regex": {
     "ok": false,
@@ -717,7 +717,7 @@
   },
   "config/err-notes-ref": {
     "ok": false,
-    "error": "Invalid config: proofStore.notesRef: a notes ref starts with refs/notes/; proofStore.remote: not a usable git remote name; proofStore.maxWalk: Number must be greater than or equal to 1"
+    "error": "Invalid config: proofStore.notesRef: a notes ref starts with refs/notes/; proofStore.remote: not a usable git remote name; proofStore.maxWalk: Too small: expected number to be >=1"
   },
   "config/err-inside-path": {
     "ok": false,
@@ -725,31 +725,31 @@
   },
   "config/err-auth-form": {
     "ok": false,
-    "error": "Invalid config: auth.profiles.0: auth profile 'a': strategy form needs loginUrl, usernameEnvVar and passwordEnvVar; auth.profiles.1: auth profile 'b': strategy token needs tokenEnvVar; auth.profiles.2.name: String must contain at least 1 character(s); auth.profiles.2: auth profile '': strategy form needs loginUrl, usernameEnvVar and passwordEnvVar"
+    "error": "Invalid config: auth.profiles.0: auth profile 'a': strategy form needs loginUrl, usernameEnvVar and passwordEnvVar; auth.profiles.1: auth profile 'b': strategy token needs tokenEnvVar; auth.profiles.2.name: Too small: expected string to have >=1 characters; auth.profiles.2: auth profile '': strategy form needs loginUrl, usernameEnvVar and passwordEnvVar"
   },
   "config/err-record-key-layer": {
     "ok": false,
-    "error": "Invalid config: apps.0.test.layers.bogus: Invalid enum value. Expected 'unit' | 'integration' | 'e2e' | 'security' | 'functional', received 'bogus'"
+    "error": "Invalid config: apps.0.test.layers: Unrecognized key: \"bogus\""
   },
   "config/err-testability-rule": {
     "ok": false,
-    "error": "Invalid config: testability.rules.bogus: not a testability rule id; testability.rules.T-LONG: Invalid enum value. Expected 'off' | 'warn' | 'error', received 'loud'; testability.waive.a.0: not a testability rule id"
+    "error": "Invalid config: testability.rules.bogus: Invalid key in record; testability.rules.T-LONG: Invalid option: expected one of \"off\"|\"warn\"|\"error\"; testability.waive.a.0: not a testability rule id"
   },
   "config/err-types": {
     "ok": false,
-    "error": "Invalid config: granularity.target: Array must contain at most 2 element(s); granularity.target.0: Number must be greater than or equal to 1; llm.timeoutMs: Number must be greater than 0; llm.retries: Number must be less than or equal to 10; llm.redactPrompts: Expected boolean, received string; heal.maxRetries: Expected number, received string; heal.testCommand: Required"
+    "error": "Invalid config: granularity.target: Too big: expected array to have <=2 items; granularity.target.0: Too small: expected number to be >=1; llm.timeoutMs: Too small: expected number to be >0; llm.retries: Too big: expected number to be <=10; llm.redactPrompts: Invalid input: expected boolean, received string; heal.maxRetries: Invalid input: expected number, received string; heal.testCommand: Invalid input: expected string, received undefined"
   },
   "config/err-llm-not-object": {
     "ok": false,
-    "error": "Invalid config: llm: Expected object, received string"
+    "error": "Invalid config: llm: Invalid input: expected object, received string"
   },
   "config/err-llm-null": {
     "ok": false,
-    "error": "Invalid config: llm: Expected object, received null"
+    "error": "Invalid config: llm: Invalid input: expected object, received null"
   },
   "config/err-root-array": {
     "ok": false,
-    "error": "Invalid config: (root): Expected object, received array"
+    "error": "Invalid config: (root): Invalid input: expected object, received array"
   },
   "config/err-plugins": {
     "ok": false,
@@ -839,11 +839,11 @@
   },
   "workspace/err": {
     "ok": false,
-    "error": "Invalid config: version: Expected string, received number; name: Required; repos.a.path: Expected string, received number; repos.a.role: Required; units.u.kind: Invalid enum value. Expected 'repo' | 'package', received 'x'; units.u.ecosystem: Invalid enum value. Expected 'js' | 'python' | 'go' | 'rust', received 'java'; source.codeWorkspace: Required"
+    "error": "Invalid config: version: Invalid input: expected string, received number; name: Invalid input: expected string, received undefined; repos.a.path: Invalid input: expected string, received number; repos.a.role: Invalid input: expected string, received undefined; units.u.kind: Invalid option: expected one of \"repo\"|\"package\"; units.u.ecosystem: Invalid option: expected one of \"js\"|\"python\"|\"go\"|\"rust\"; source.codeWorkspace: Invalid input: expected string, received undefined"
   },
   "workspace/err-repos-null": {
     "ok": false,
-    "error": "Invalid config: repos: Expected object, received null"
+    "error": "Invalid config: repos: Invalid input: expected record, received null"
   },
   "contracts/ok": {
     "ok": true,
@@ -874,7 +874,7 @@
   },
   "contracts/err": {
     "ok": false,
-    "error": "Invalid config: contracts.json is invalid: version: Expected string, received number; generatedAt: Required; nodes.0.id: Expected string, received number; nodes.0.repo: Required; nodes.0.spec: Required; nodes.0.title: Required; edges.0.provider: Required; edges.0.type: Required; edges.0.surface: Expected array, received string; edges.0.lastVerified: Expected string, received number; edges.0.source: Invalid enum value. Expected 'traceability' | 'spec-block' | 'llm' | 'manual' | 'workspace', received 'bogus'"
+    "error": "Invalid config: contracts.json is invalid: version: Invalid input: expected string, received number; generatedAt: Invalid input: expected string, received undefined; nodes.0.id: Invalid input: expected string, received number; nodes.0.repo: Invalid input: expected string, received undefined; nodes.0.spec: Invalid input: expected string, received undefined; nodes.0.title: Invalid input: expected string, received undefined; edges.0.provider: Invalid input: expected string, received undefined; edges.0.type: Invalid input: expected string, received undefined; edges.0.surface: Invalid input: expected array, received string; edges.0.lastVerified: Invalid input: expected string, received number; edges.0.source: Invalid option: expected one of \"traceability\"|\"spec-block\"|\"llm\"|\"manual\"|\"workspace\""
   },
   "locations/ok": {
     "ok": true,
@@ -893,11 +893,11 @@
   },
   "locations/err": {
     "ok": false,
-    "error": "[\n  {\n    \"received\": 2,\n    \"code\": \"invalid_literal\",\n    \"expected\": 1,\n    \"path\": [\n      \"version\"\n    ],\n    \"message\": \"Invalid literal value, expected 1\"\n  },\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"string\",\n    \"received\": \"number\",\n    \"path\": [\n      \"specPrefixes\",\n      \"a\"\n    ],\n    \"message\": \"Expected string, received number\"\n  },\n  {\n    \"received\": \"bogus\",\n    \"code\": \"invalid_enum_value\",\n    \"options\": [\n      \"specs\",\n      \"tests.unit\",\n      \"tests.integration\",\n      \"tests.e2e\",\n      \"docs\",\n      \"plans\"\n    ],\n    \"path\": [\n      \"apps\",\n      \"a\",\n      \"bogus\"\n    ],\n    \"message\": \"Invalid enum value. Expected 'specs' | 'tests.unit' | 'tests.integration' | 'tests.e2e' | 'docs' | 'plans', received 'bogus'\"\n  },\n  {\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"type\": \"string\",\n    \"inclusive\": true,\n    \"exact\": false,\n    \"message\": \"String must contain at least 1 character(s)\",\n    \"path\": [\n      \"apps\",\n      \"a\",\n      \"specs\"\n    ]\n  }\n]"
+    "error": "[\n  {\n    \"code\": \"invalid_value\",\n    \"values\": [\n      1\n    ],\n    \"path\": [\n      \"version\"\n    ],\n    \"message\": \"Invalid input: expected 1\"\n  },\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"specPrefixes\",\n      \"a\"\n    ],\n    \"message\": \"Invalid input: expected string, received number\"\n  },\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"inclusive\": true,\n    \"path\": [\n      \"apps\",\n      \"a\",\n      \"specs\"\n    ],\n    \"message\": \"Too small: expected string to have >=1 characters\"\n  },\n  {\n    \"code\": \"unrecognized_keys\",\n    \"keys\": [\n      \"bogus\"\n    ],\n    \"path\": [\n      \"apps\",\n      \"a\"\n    ],\n    \"message\": \"Unrecognized key: \\\"bogus\\\"\"\n  }\n]"
   },
   "locations/err-missing-apps": {
     "ok": false,
-    "error": "[\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"object\",\n    \"received\": \"undefined\",\n    \"path\": [\n      \"apps\"\n    ],\n    \"message\": \"Required\"\n  }\n]"
+    "error": "[\n  {\n    \"expected\": \"record\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"apps\"\n    ],\n    \"message\": \"Invalid input: expected record, received undefined\"\n  }\n]"
   },
   "snapshot/minimal": {
     "ok": true,
@@ -1199,27 +1199,27 @@
       "issues": [
         {
           "path": "system.title",
-          "message": "Required"
+          "message": "Invalid input: expected string, received undefined"
         },
         {
           "path": "system.problem",
-          "message": "Required"
+          "message": "Invalid input: expected string, received undefined"
         },
         {
           "path": "system.value",
-          "message": "Required"
+          "message": "Invalid input: expected string, received undefined"
         },
         {
           "path": "capabilities.0.id",
-          "message": "Invalid"
+          "message": "Invalid string: must match pattern /^[a-z0-9]+(?:-[a-z0-9]+)*$/"
         },
         {
           "path": "capabilities.0.title",
-          "message": "Required"
+          "message": "Invalid input: expected string, received undefined"
         },
         {
           "path": "capabilities.0.value",
-          "message": "Required"
+          "message": "Invalid input: expected string, received undefined"
         }
       ]
     }
@@ -1230,7 +1230,7 @@
       "issues": [
         {
           "path": "capabilities",
-          "message": "Array must contain at least 1 element(s)"
+          "message": "Too small: expected array to have >=1 items"
         }
       ]
     }
@@ -1241,27 +1241,27 @@
       "issues": [
         {
           "path": "system.title",
-          "message": "Expected string, received number"
+          "message": "Invalid input: expected string, received number"
         },
         {
           "path": "system.problem",
-          "message": "Required"
+          "message": "Invalid input: expected string, received undefined"
         },
         {
           "path": "system.users",
-          "message": "Required"
+          "message": "Invalid input: expected array, received undefined"
         },
         {
           "path": "system.value",
-          "message": "Required"
+          "message": "Invalid input: expected string, received undefined"
         },
         {
           "path": "system.nonGoals",
-          "message": "Required"
+          "message": "Invalid input: expected array, received undefined"
         },
         {
           "path": "capabilities",
-          "message": "Required"
+          "message": "Invalid input: expected array, received undefined"
         }
       ]
     }
@@ -1302,31 +1302,31 @@
       "issues": [
         {
           "path": "problemAndValue",
-          "message": "Required"
+          "message": "Invalid input: expected string, received undefined"
         },
         {
           "path": "users",
-          "message": "Expected array, received string"
+          "message": "Invalid input: expected array, received string"
         },
         {
           "path": "requirements",
-          "message": "Array must contain at least 1 element(s)"
+          "message": "Too small: expected array to have >=1 items"
         },
         {
           "path": "scenarios",
-          "message": "Required"
+          "message": "Invalid input: expected array, received undefined"
         },
         {
           "path": "security",
-          "message": "Required"
+          "message": "Invalid input: expected string, received undefined"
         },
         {
           "path": "interfaces",
-          "message": "Required"
+          "message": "Invalid input: expected string, received undefined"
         },
         {
           "path": "outOfScope",
-          "message": "Required"
+          "message": "Invalid input: expected string, received undefined"
         }
       ]
     }
@@ -1360,11 +1360,11 @@
         },
         {
           "path": "picks.0.reason",
-          "message": "Expected string, received number"
+          "message": "Invalid input: expected string, received number"
         },
         {
           "path": "picks.0.confidence",
-          "message": "Number must be less than or equal to 1"
+          "message": "Too big: expected number to be <=1"
         }
       ]
     }
@@ -1375,27 +1375,27 @@
       "issues": [
         {
           "path": "version",
-          "message": "Invalid literal value, expected 1"
+          "message": "Invalid input: expected 1"
         },
         {
           "path": "title",
-          "message": "Required"
+          "message": "Invalid input: expected string, received undefined"
         },
         {
           "path": "overview",
-          "message": "Required"
+          "message": "Invalid input: expected string, received undefined"
         },
         {
           "path": "groups",
-          "message": "Required"
+          "message": "Invalid input: expected array, received undefined"
         },
         {
           "path": "journeys",
-          "message": "Required"
+          "message": "Invalid input: expected array, received undefined"
         },
         {
           "path": "placements",
-          "message": "Required"
+          "message": "Invalid input: expected array, received undefined"
         }
       ]
     }
@@ -1406,23 +1406,23 @@
       "issues": [
         {
           "path": "version",
-          "message": "Invalid literal value, expected 1"
+          "message": "Invalid input: expected 1"
         },
         {
           "path": "workspace",
-          "message": "Required"
+          "message": "Invalid input: expected string, received undefined"
         },
         {
           "path": "generated",
-          "message": "Required"
+          "message": "Invalid input: expected string, received undefined"
         },
         {
           "path": "repos",
-          "message": "Required"
+          "message": "Invalid input: expected array, received undefined"
         },
         {
           "path": "totals",
-          "message": "Required"
+          "message": "Invalid input: expected object, received undefined"
         }
       ]
     }
@@ -1499,19 +1499,19 @@
   },
   "catalog/yaml-err-version": {
     "ok": false,
-    "error": "Invalid catalog: f.yaml: version: Invalid literal value, expected 1"
+    "error": "Invalid catalog: f.yaml: version: Invalid input: expected 1"
   },
   "catalog/yaml-err-feature": {
     "ok": false,
-    "error": "Invalid catalog: f.yaml: features.0.id: String must contain at least 1 character(s); features.0.title: Expected string, received number; features.0.tests: Expected object, received number; features.0.status: Expected string, received array"
+    "error": "Invalid catalog: f.yaml: features.0.id: Too small: expected string to have >=1 characters; features.0.title: Invalid input: expected string, received number; features.0.tests: Invalid input: expected object, received number; features.0.status: Invalid input: expected string, received array"
   },
   "catalog/yaml-err-missing-id": {
     "ok": false,
-    "error": "Invalid catalog: f.yaml: features.0.id: Required"
+    "error": "Invalid catalog: f.yaml: features.0.id: Invalid input: expected string, received undefined"
   },
   "catalog/yaml-err-not-doc": {
     "ok": false,
-    "error": "Invalid catalog: f.yaml: (root): Expected object, received array"
+    "error": "Invalid catalog: f.yaml: (root): Invalid input: expected object, received array"
   },
   "catalog/list-ok": {
     "ok": true,
@@ -1556,7 +1556,7 @@
   },
   "catalog/list-err": {
     "ok": false,
-    "error": "Invalid catalog: l.yaml[1]: id: Required"
+    "error": "Invalid catalog: l.yaml[1]: id: Invalid input: expected string, received undefined"
   },
   "catalog/feature-schema": {
     "ok": true,
@@ -1602,7 +1602,7 @@
     "value": {
       "status": 400,
       "body": {
-        "error": "projects: Required"
+        "error": "projects: Invalid input: expected array, received undefined"
       }
     }
   },
@@ -1611,7 +1611,7 @@
     "value": {
       "status": 400,
       "body": {
-        "error": "description: String must contain at most 500 character(s); projects.0.project: not a valid project name; projects.0.key: Expected string, received number; projects.1.project: Required"
+        "error": "description: Too big: expected string to have <=500 characters; projects.0.project: not a valid project name; projects.0.key: Invalid input: expected string, received number; projects.1.project: Invalid input: expected string, received undefined"
       }
     }
   },
@@ -1620,7 +1620,7 @@
     "value": {
       "status": 400,
       "body": {
-        "error": "(body): Expected object, received array"
+        "error": "(body): Invalid input: expected object, received array"
       }
     }
   },

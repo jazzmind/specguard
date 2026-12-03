@@ -45,7 +45,7 @@ const TestsSchema = z
     integration: stringList.default([]),
     proof: stringList.default([]),
   })
-  .passthrough();
+  .loose();
 
 export const CatalogFeatureSchema = z
   .object({
@@ -55,12 +55,12 @@ export const CatalogFeatureSchema = z
     summary: z.string().default(''),
     requires: stringList.default([]).transform((list) => list.filter((c): c is ChannelName => (CHANNELS as readonly string[]).includes(c))),
     specs: stringList.default([]),
-    tests: TestsSchema.default({}),
+    tests: TestsSchema.prefault({}),
     externalIds: stringList.default([]),
     tags: stringList.default([]),
     status: z.string().default('planned'),
   })
-  .passthrough();
+  .loose();
 
 /** The versioned catalog file schema. */
 export const CatalogSchemaV1 = z.object({
@@ -94,7 +94,7 @@ function toInput(feature: z.infer<typeof CatalogFeatureSchema>): CatalogFeatureI
 }
 
 function zodMessage(error: z.ZodError): string {
-  return error.errors.map((e) => `${e.path.join('.') || '(root)'}: ${e.message}`).join('; ');
+  return error.issues.map((e) => `${e.path.join('.') || '(root)'}: ${e.message}`).join('; ');
 }
 
 /** Parse one catalog file. Throws `CatalogError` naming the problem; never returns a partial catalog. */

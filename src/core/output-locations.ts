@@ -7,7 +7,7 @@ import type { AppConfig, SpecGuardConfig } from './types.js';
 
 export const outputKinds = ['specs', 'tests.unit', 'tests.integration', 'tests.e2e', 'docs', 'plans'] as const;
 export type OutputKind = typeof outputKinds[number];
-const schema = z.object({ version: z.literal(1), specPrefixes: z.record(z.string()).optional(), apps: z.record(z.record(z.enum(outputKinds), z.string().min(1))) });
+const schema = z.object({ version: z.literal(1), specPrefixes: z.record(z.string(), z.string()).optional(), apps: z.record(z.string(), z.partialRecord(z.enum(outputKinds), z.string().min(1))) });
 export type OutputLocations = z.infer<typeof schema>;
 export const locationsFile = (root: string): string => path.join(root, '.specguard/output-locations.json');
 
