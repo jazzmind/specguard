@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod/v4';
 
 import { RemediationPlanSchema } from './remediation-schema.js';
-import { GATE_RUNNER_KINDS } from './runner.js';
+import { GATE_RUNNER_KINDS, HOST_LABEL } from './runner.js';
 import { SNAPSHOT_DIGEST_SECTIONS, type SnapshotDigest } from './publish-contract.js';
 
 export const SNAPSHOT_VERSION = 1;
@@ -51,20 +51,29 @@ function isSafeMarkdownPath(file: string): boolean {
   return file.endsWith('.md') && !file.startsWith('/') && !file.includes('\\') && !file.split('/').some((part) => part === '..' || part === '' || part === '.');
 }
 
+/** The rules of `git check-ref-format` for a branch name, plus a 255-character bound. */
+function isGitBranchName(name: string): boolean {
+  if (name.length < 1 || name.length > 255) return false;
+  if (/[~^:?*[\\]/.test(name) || [...name].some((c) => c.charCodeAt(0) <= 0x20 || c.charCodeAt(0) === 0x7f) || name.includes('..') || name.includes('@{')) return false;
+  if (/^[/.-]/.test(name) || /[/.]$/.test(name) || name.endsWith('.lock')) return false;
+  return !name.split('/').some((part) => part === '');
+}
+
 export const SnapshotSchema = z
   .looseObject({
     version: z.literal(SNAPSHOT_VERSION),
     /** Name of the project on the server. */
     project: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/i, 'a project name is letters, digits, dots, dashes and underscores'),
     repo: z.string().optional(),
-    branch: z.string().optional(),
+    /** A branch name as git accepts it, so the branch routes never echo control characters or oversized text. */
+    branch: z.string().refine(isGitBranchName, 'branch must be a valid git branch name of 1 to 255 characters').optional(),
     commit: z.string().optional(),
     createdAt: z.string(),
     engineVersion: z.string(),
     hashVersion: z.number().int(),
     origin: z.enum(['local', 'ci', 'server']),
     /** What kind of machine produced it, as the publisher declared. Never certifies anything; absent on older snapshots. */
-    runner: z.looseObject({ kind: z.enum(GATE_RUNNER_KINDS), host: z.string().max(64).optional() }).optional(),
+    runner: z.strictObject({ kind: z.enum(GATE_RUNNER_KINDS), host: z.string().regex(HOST_LABEL, 'host must be a plain host name (letters, digits, dots, dashes, underscores)').optional() }).optional(),
     /** Directory of the spec tree, relative to the repo root (for example `specs`). */
     specsRoot: z.string().regex(/^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/),
     /** Spec and history markdown, by repo-relative path. */
