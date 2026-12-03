@@ -7,6 +7,7 @@ value: Every SpecGuard capability runs on one predictable engine for configurati
 status: active
 sources:
   - "src/core/config.ts"
+  - "src/core/zod-format.ts"
   - "src/core/llm.ts"
   - "src/core/llm-provider-ids.ts"
   - "src/core/llm-providers.ts"
@@ -82,6 +83,7 @@ history:
   - 2026-12-03-gateway-call-labels
   - 2026-12-03-harden-the-agent-fixer-untrusted-reposit
   - 2026-12-03-second-hardening-pass-env-files-in-repo
+  - 2026-12-03-migrate-zod-3-to-zod-4
 ---
 
 # Platform Foundation
