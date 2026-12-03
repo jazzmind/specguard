@@ -22,6 +22,7 @@ import {
 } from '../core/test-results.js';
 import { isDockerAvailable, runContainer } from './docker.js';
 import { getLlmRuntime } from '../core/llm-runtime.js';
+import { fixerKeyNames, WITHHELD_ENV } from '../core/fixer-trust.js';
 
 export const RUNNER_IDS = ['vitest', 'jest', 'playwright', 'pytest', 'junit', 'go', 'cargo'] as const;
 export type RunnerId = (typeof RUNNER_IDS)[number];
@@ -401,18 +402,13 @@ export function prepareRun(adapter: TestRunnerAdapter, opts: TestRunOpts, runDir
   return { command, env: rep.env ?? {}, file, selection };
 }
 
-/**
- * Credentials that SpecGuard itself uses and a project's tests have no business with. They are taken out of the
- * environment of a test command (the command is project code, and so are the dependencies it loads) unless the app's
- * `test.passEnv` names them, for the project whose tests really do call a model.
- */
-export const WITHHELD_ENV = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'LITELLM_API_KEY', 'SPECGUARD_TOKEN', 'SPECGUARD_BOOTSTRAP_TOKEN'];
+export { WITHHELD_ENV };
 
 /** The environment a test command runs with: ours, minus the withheld credentials, plus what the adapter adds. */
 export function testEnv(base: NodeJS.ProcessEnv, extra: Record<string, string>, opts: { passEnv?: string[]; withholdEnv?: string[] } = {}): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...base };
   const pass = new Set(opts.passEnv ?? []);
-  for (const name of [...WITHHELD_ENV, ...(opts.withholdEnv ?? [])]) if (!pass.has(name)) delete out[name];
+  for (const name of [...WITHHELD_ENV, ...fixerKeyNames(base), ...(opts.withholdEnv ?? [])]) if (!pass.has(name)) delete out[name];
   return { ...out, ...extra };
 }
 

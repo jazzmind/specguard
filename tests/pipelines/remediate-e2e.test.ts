@@ -540,7 +540,10 @@ describe('remediate end to end (local bare remote, fake gh, canned npm audit)', 
     const record = path.join(bdir, 'record.json');
     writeFileSync(path.join(bdir, 'fake.json'), JSON.stringify({ mode, record }));
     const config = await loadConfig(fx.dir);
-    config.remediate = { ...config.remediate, semgrep: true, fixer: 'claude-code', claudeCode: { bin } };
+    // the engine and binary come from the operator's environment; the repository's own config cannot set them
+    config.remediate = { ...config.remediate, semgrep: true };
+    process.env.SPECGUARD_FIXER = 'claude-code';
+    process.env.SPECGUARD_CLAUDE_BIN = bin;
     const fp = 'dddddd444444';
     await writePlan(config, {
       version: 1,
@@ -562,22 +565,25 @@ describe('remediate end to end (local bare remote, fake gh, canned npm audit)', 
     };
     const issue = { kind: 'sast' as const, ruleId: 'js.rule', path: 'src/app.mjs', line: 10, message: 'm', severity: 'high' as const };
     const branch = sastBranch('specguard/remediate/', issue);
-    const res = await runSecurityFix(config, { pr: false, noLlm: true }, {
-      ...fx.deps,
-      run,
-      sast: async () => ({ ok: true, findings: [{ ruleId: 'js.rule', path: 'src/app.mjs', line: 10, message: 'm', severity: 'ERROR' }] }),
-    });
+    let res;
+    try {
+      res = await runSecurityFix(config, { pr: false, noLlm: true }, {
+        ...fx.deps,
+        run,
+        sast: async () => ({ ok: true, findings: [{ ruleId: 'js.rule', path: 'src/app.mjs', line: 10, message: 'm', severity: 'ERROR' }] }),
+      });
+    } finally {
+      delete process.env.SPECGUARD_FIXER;
+      delete process.env.SPECGUARD_CLAUDE_BIN;
+    }
     const rec = JSON.parse(readFileSync(record, 'utf8')) as { argv: string[]; env: Record<string, string> };
     expect(rec.argv).toContain('Edit(src/app.mjs)');
     expect(rec.env).not.toHaveProperty('CLAUDECODE');
-    if (mode === 'fix') {
-      expect(fx.git('branch', '--list', branch)).not.toBe('');
-      expect(fx.git('show', `${branch}:src/app.mjs`)).toContain('fixed by fake claude');
-    } else {
-      // An edit outside the allowlist is rolled back: no branch, nothing shipped, and the user's tree is untouched.
-      expect(fx.git('branch', '--list', branch)).toBe('');
-      expect(res.messages.join('\n')).toMatch(/outside its write allowlist/);
-    }
+    // The agent ran in a copy: whatever else it wrote never reached the worktree, so the fix ships alone.
+    expect(fx.git('branch', '--list', branch)).not.toBe('');
+    expect(fx.git('show', `${branch}:src/app.mjs`)).toContain('fixed by fake claude');
+    expect(fx.git('ls-tree', '-r', '--name-only', branch)).not.toContain('injected-by-agent.txt');
+    expect(res.messages.join('\n')).not.toMatch(/outside its write allowlist/);
     expect(existsSync(path.join(fx.dir, 'injected-by-agent.txt'))).toBe(false);
     expect(readFileSync(path.join(fx.dir, 'src/app.mjs'), 'utf8')).not.toContain('fake claude');
   }, 300_000);

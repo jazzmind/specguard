@@ -20,8 +20,16 @@ export const DEFAULT_LABEL_HEADER_PREFIX = 'x-specguard-';
 const MAX_VALUE_LENGTH = 128;
 const LABEL_KEYS: ReadonlyArray<keyof CallLabels> = ['run', 'repo', 'phase', 'rule', 'category', 'severity', 'item'];
 
+/** Headers a caller-supplied (static) header may not set: credentials, protocol framing and hop-by-hop fields. */
+const FORBIDDEN_HEADERS = new Set([
+  'authorization', 'proxy-authorization', 'x-api-key', 'api-key', 'anthropic-version', 'anthropic-beta', 'host', 'content-length', 'content-type',
+  'connection', 'proxy-connection', 'keep-alive', 'transfer-encoding', 'te', 'trailer', 'upgrade', 'cookie', 'set-cookie', 'accept-encoding',
+]);
+
+/** Reduced to `[A-Za-z0-9-]` and lowercased. Empty for a name that may not be set. */
 function headerName(name: string): string {
-  return name.replace(/[^A-Za-z0-9-]/g, '');
+  const n = name.replace(/[^A-Za-z0-9-]/g, '').toLowerCase();
+  return FORBIDDEN_HEADERS.has(n) ? '' : n;
 }
 
 /** Printable ASCII, no CR or LF, at most 128 characters; surrounding space trimmed. Otherwise undefined. */
@@ -34,7 +42,7 @@ function cleanValue(value: unknown): string | undefined {
 
 /**
  * Headers for one call: static headers plus one header per label, named `prefix + key`. Names are reduced to
- * `[A-Za-z0-9-]`; a value that is not clean is dropped. Label headers win over static ones of the same name.
+ * lowercase `[A-Za-z0-9-]`, and credential and hop-by-hop headers (authorization, x-api-key, anthropic-version, host, content-length, connection, ...) are refused; a value that is not clean is dropped. Label headers win over static ones of the same name.
  */
 export function labelHeaders(
   labels: CallLabels | undefined,

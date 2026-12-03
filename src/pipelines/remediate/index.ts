@@ -22,6 +22,7 @@ import { emptyResult, type PipelineResult, type RemediateConfig, type SpecGuardC
 import { sast } from '../security.js';
 import { applyCodeFix, applyDependency, collectChanges, DEFAULT_LIMITS, enforce, scopeFor, snapshotTree } from './apply.js';
 import { runBaseline, type BaselineResult } from './baseline.js';
+import { resolveFixerSettings } from '../../core/fixer-trust.js';
 import { resolveCodeFixer } from './code-fix.js';
 import { detect } from './detect.js';
 import {
@@ -179,8 +180,8 @@ export async function runRemediate(config: SpecGuardConfig, opts: RemediateOpts 
   try {
     // ---- plan ------------------------------------------------------------------------------------
     const llmOn = !(opts.noLlm || deps.llm === false);
-    // The claude-code fixer is a separate agent with its own gateway key, so `--no-llm` (the SpecGuard LLM layer) does not turn it off.
-    const codeFixOn = llmOn || Boolean(deps.codeFix) || cfg.fixer === 'claude-code';
+    // `--no-llm` also turns the agent fixer off, unless the operator set SPECGUARD_FIXER=claude-code (a repository config cannot).
+    const codeFixOn = llmOn || Boolean(deps.codeFix) || resolveFixerSettings(config).fixerFromEnv;
     const maxAdv = cfg.maxAdvisories ?? 5;
     const plan: PlanItem[] = await planDependencies(config, detection, deps, deps.run, { allowMajor, branchPrefix: prefix, maxAdvisories: maxAdv, threshold, checkPr: Boolean(opts.pr), llm: llmOn, repoRoot: gitTop }, (m) => log(`[warn] ${m}`));
     for (const issue of detection.sast.slice(0, Math.max(0, maxAdv - plan.length))) {
@@ -352,6 +353,7 @@ async function processItemLabeled(c: ItemCtx): Promise<ItemReport> {
       const fixer = deps.codeFix ?? resolveCodeFixer(c.config);
       const changed = await applyCodeFix(item.issue, wt.dir, fixer, { labels: { item: slug, run: c.runId }, evidenceDir: itemDir });
       if (!changed) {
+        enforce(collectChanges(deps.git, wt.dir, before, scope), limits); // a fixer that returns nothing must not have left files behind
         rep.skipped = 'no safe automatic fix was produced for this finding';
         return rep;
       }

@@ -28,7 +28,7 @@ describe('resolveCodeFixer [claude-code-fixer]', () => {
   // [claims: capabilities/security-and-remediation#claude-code-fixer]
   it('claude-code does not call the LLM layer', async () => {
     // No ctx.root, so the agent fixer declines without spawning anything.
-    expect(await resolveCodeFixer(cfg({ fixer: 'claude-code' }))(issue, 'OLD')).toBeNull();
+    expect(await resolveCodeFixer(cfg({ fixer: 'claude-code' }), { SPECGUARD_FIXER: 'claude-code' })(issue, 'OLD')).toBeNull();
     expect(generate).not.toHaveBeenCalled();
   });
 });
