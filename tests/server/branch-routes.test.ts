@@ -177,6 +177,52 @@ describe.each(backendMakers)('branch routes: %s [branch-routes]', (_name, make) 
     expect(((await s.backend.plans('demo').read('latest')) as RemediationPlan).id).toBe('plan-none');
   });
 
+  // [claims: capabilities/gate-publish-anywhere#server-runner-strict]
+  // [claims: capabilities/gate-publish-anywhere#server-branch-bounded]
+  // [claims: capabilities/gate-publish-anywhere#invalid-snapshot-stores-nothing]
+  it('answers 400 naming the field for a free-text runner or a malformed branch, and stores nothing', async () => {
+    const { s, t } = await start();
+    expect((await post(s, t.maint, await snap({ branch: 'feat/x', commit: 'cx1', plan: openPlan('plan-a'), runner: { kind: 'laptop' } } as Partial<Snapshot>))).status).toBe(201);
+    const before = (await s.backend.snapshots.latestOnBranch('demo', 'feat/x'))!.record.id;
+    const bad: Array<[string, Record<string, unknown>]> = [
+      ['runner', { runner: { kind: 'laptop', host: 'build box' } }],
+      ['runner', { runner: { kind: 'laptop', host: '../etc' } }],
+      ['runner', { runner: { kind: 'laptop', host: 'a/b' } }],
+      ['runner', { runner: { kind: 'laptop', host: 'x'.repeat(65) } }],
+      ['runner', { runner: { kind: 'toaster' } }],
+      ['runner', { runner: { kind: 'laptop', note: 'hi' } }],
+      ['branch', { branch: 'x'.repeat(300) }],
+      ['branch', { branch: 'feat/\tx' }],
+      ['branch', { branch: 'feat x' }],
+      ['branch', { branch: 'a..b' }],
+    ];
+    for (const [field, over] of bad) {
+      const res = await post(s, t.maint, await snap({ branch: 'feat/x', commit: 'evil', plan: openPlan('plan-evil'), ...over } as Partial<Snapshot>));
+      expect(res.status, JSON.stringify(over)).toBe(400);
+      expect(await res.text(), JSON.stringify(over)).toContain(field);
+    }
+    expect((await s.backend.snapshots.latestOnBranch('demo', 'feat/x'))!.record.id).toBe(before);
+    const plan = await get(s, t.viewer, 'plans/latest?branch=feat%2Fx');
+    expect(JSON.stringify(await plan.json())).toContain('plan-a');
+  });
+
+  // [claims: capabilities/gate-publish-anywhere#cli-values-still-accepted]
+  it('still accepts what the CLI sends: a host label, no runner, git-legal branch names', async () => {
+    const { s, t } = await start();
+    const ok = [
+      { branch: 'release-1.2', runner: { kind: 'command-node', host: 'cmd-01.internal' } },
+      { branch: 'feat/y' },
+      { branch: '123/merge' },
+      { branch: 'feat/café' },
+      { branch: undefined },
+    ];
+    for (const over of ok) expect((await post(s, t.maint, await snap({ ...over, plan: openPlan('plan-ok') } as Partial<Snapshot>))).status, JSON.stringify(over)).toBe(201);
+    const a = (await (await get(s, t.viewer, 'plans/latest?branch=release-1.2')).json()) as { runner: unknown };
+    expect(a.runner).toEqual({ kind: 'command-node', host: 'cmd-01.internal' });
+    const b = (await (await get(s, t.viewer, 'plans/latest?branch=feat%2Fy')).json()) as { runner: unknown };
+    expect(b.runner).toEqual({ kind: 'unknown' });
+  });
+
   // [claims: capabilities/gate-publish-anywhere#branch-routes-safe]
   it('returns no spec or source text and masks credentials in a plan', async () => {
     const { s, t } = await start();

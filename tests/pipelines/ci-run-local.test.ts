@@ -102,6 +102,30 @@ describe('ci run outside GitHub Actions [ci-run-local]', () => {
     expect(bad.messages.join('\n')).toContain('no-such-ref');
   });
 
+  // [claims: capabilities/gate-publish-anywhere#ci-run-no-base-fails-closed]
+  it.each([[false], [true]])('fails closed when no base resolves and none is given: exit 1, no tests, no packet, no note (dry run: %s)', async (dryRun) => {
+    const s = await scenario();
+    // A single-branch clone: no origin/HEAD, no main, no master.
+    sh(s.repo.dir, 'branch', '-m', 'main', 'trunk');
+    const config = await loadConfig(s.repo.dir);
+    const runTests = vi.fn(async () => {
+      throw new Error('no test may run without a base');
+    });
+    const r = await runCi(config, laptop(), { now: NOW, dryRun }, { env: {}, sleep: noSleep, runTests: runTests as never });
+    expect(r.exitCode).toBe(ExitCode.InternalError);
+    expect(runTests).not.toHaveBeenCalled();
+    const log = r.messages.join('\n');
+    expect(log).toContain('no base ref resolves');
+    expect(log).toContain('origin/main');
+    expect(log).toContain('--base <ref>');
+    expect(r.packet).toBeUndefined();
+    expect(existsSync(path.join(s.repo.dir, '.specguard/ci/packet.json'))).toBe(false);
+    expect(readNote(s.repo.dir, resolveNotesConfig(config.proofStore), s.head)).toBeFalsy();
+    // The remedy works: the same clone judges the change against a given base.
+    const ok = await runCi(config, laptop(), { now: NOW, base: s.base, dryRun: true }, { env: {}, sleep: noSleep });
+    expect(ok.packet?.base).toBe(s.base);
+  });
+
   // [claims: capabilities/gate-publish-anywhere#ci-run-off-actions]
   it('writes no note to the notes ref on a dry run', async () => {
     const s = await scenario();
