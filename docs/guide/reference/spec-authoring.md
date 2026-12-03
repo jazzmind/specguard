@@ -32,6 +32,10 @@ Writing specs from scratch for an existing system takes a long time. Specs that 
   - You can steer it with guidance text.
   - It stops after writing a map you can review and edit.
   - Add `--yes`, or continue later with `--from-map`, to write the actual specs.
+  - A file longer than 12,000 characters is summarised whole: by top-level declaration in TypeScript, JavaScript, Python, Java, Kotlin and Go, by fixed chunk in other languages, and the part summaries are composed into one. When one function changes only its part is summarised again.
+  - Above `granularity.levelThreshold` source files (default 400) the capability count grows with the repository, one capability for every 30 to 60 files and no more than `granularity.maxCapabilities` when you set it. The files are clustered by top directory and the results merged. An explicit `granularity.target` is always used as given.
+  - It records progress in `.specguard/cache/spec-draft-progress.json` after each step. After a rate limit or a lost connection, run the same command again and it continues. `--restart` starts over (cached summaries are still used); `--force` overwrites existing specs.
+  - Each run ends with a `[cost]` line: model calls by pipeline and the cost from the usage ledger.
 - `specguard spec consolidate` merges many per-file specs into capability specs. It moves existing claims, test tags, proofs and drift records across, and archives the old specs.
 - `specguard import <file> --capability <id>` adds only the requirements a document states that the capability doesn't already cover.
 - `specguard index` writes an architecture index listing routes or endpoints by area, plus a map of your specs.

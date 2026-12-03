@@ -4,7 +4,10 @@
  * content with structured LLM output. The markdown itself is written by
  * `core/spec-render.ts`.
  *
- * Spec: specs/capabilities/spec-authoring.md
+ * A file longer than the per-file cap is summarised by piece (see `core/source-pieces.ts`) and the piece summaries are
+ * composed into one file summary, so nothing past the cap goes unread.
+ *
+ * Spec: specs/capabilities/spec-authoring.md, specs/capabilities/spec-draft-at-scale.md
  */
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -12,15 +15,19 @@ import { z } from 'zod';
 
 import { AgentWorkPendingError, pendingThisRun } from '../core/agent-work.js';
 import { llmGenerateObject, resolveTargets, usesHostAgent } from '../core/llm.js';
-import { fileExists, readFile } from '../core/reader.js';
+import { fileExists, fileSize, readFile } from '../core/reader.js';
+import { splitIntoPieces, skipReason, oversizeReason, MAX_FILE_CHARS, MAX_FILE_BYTES, MAX_FILE_BYTES_CEILING, MAX_PIECES_CEILING, MAX_PIECES_PER_FILE, type SourcePiece } from '../core/source-pieces.js';
+import type { CallTally } from '../core/spec-draft-progress.js';
 import { expandAppGlobs } from '../core/spec-key.js';
 import type { CapabilityPlanT } from '../core/spec-map.js';
 import type { CapabilityDoc, RenderedRequirement } from '../core/spec-render.js';
 import type { SpecGuardConfig } from '../core/types.js';
 import { writeFile } from '../core/writer.js';
 
-const MAX_FILE_CHARS = 12_000;
 const KEY_FILE_BUDGET = 20_000;
+/** The most an outline of a long file may take of the key-file budget. */
+const OUTLINE_MAX_CHARS = 8_000;
+const SUMMARY_MAX_CHARS = 240;
 export const SUMMARY_CACHE = '.specguard/cache/summaries.json';
 
 export function rootOf(config: SpecGuardConfig): string {
@@ -62,14 +69,11 @@ export async function collectTestFiles(config: SpecGuardConfig): Promise<string[
   return [...out].sort();
 }
 
-async function readCapped(abs: string, cap = MAX_FILE_CHARS): Promise<string> {
-  const text = await readFile(abs);
-  return text.length > cap ? `${text.slice(0, cap)}\n... (truncated)` : text;
-}
-
-const SummaryText = z.string().describe('One or two sentences, at most 240 characters: what user-visible or business functionality this file provides.');
+const SummaryText = z.string().describe(`One or two sentences, at most ${SUMMARY_MAX_CHARS} characters: what user-visible or business functionality this file provides.`);
 
 const hashOf = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 16);
+
+const clamp = (s: string): string => (s.length > SUMMARY_MAX_CHARS ? `${s.slice(0, SUMMARY_MAX_CHARS - 1)}…` : s);
 
 /** Host agent batches: how many files and how many characters of source one request carries. */
 const HOST_BATCH_FILES = 25;
@@ -84,76 +88,128 @@ const SummarySchema = z.object({
 });
 
 /** Bump when SUMMARY_SYSTEM changes, so cached summaries are rewritten. */
-const SUMMARY_PROMPT_VERSION = 's1';
+const SUMMARY_PROMPT_VERSION = 's2';
 
 const SUMMARY_SYSTEM =
-  'You summarise one source file for a system-design review. Say what functionality it provides to users or other parts of the system, ' +
+  'You summarise one source file for a system-design review, or one part of a long file, or the part summaries of a long file to be combined into one. ' +
+  'Say what functionality it provides to users or other parts of the system, ' +
   'not how it is implemented. Do not invent behaviour that is not in the file.';
 
 /**
- * One-line summaries per file from the fast model, cached by content hash so
- * unchanged files cost nothing on the next run.
+ * The configured limits on what one file may send: its size in bytes, and how many pieces of it are summarised.
+ * A value above the hard ceiling (5,000,000 bytes, 200 pieces) is lowered to it, with a warning when `warn` is given.
  */
-export async function summarizeFiles(
+export function fileLimits(config: SpecGuardConfig, warn?: (line: string) => void): { maxBytes: number; maxPieces: number } {
+  const limit = (name: 'maxFileBytes' | 'maxPiecesPerFile', fallback: number, ceiling: number): number => {
+    const n = config.granularity?.[name];
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1) return fallback;
+    if (n > ceiling) {
+      warn?.(`[warn] granularity.${name} ${n} is above the ceiling of ${ceiling}; using ${ceiling}`);
+      return ceiling;
+    }
+    return n;
+  };
+  return { maxBytes: limit('maxFileBytes', MAX_FILE_BYTES, MAX_FILE_BYTES_CEILING), maxPieces: limit('maxPiecesPerFile', MAX_PIECES_PER_FILE, MAX_PIECES_CEILING) };
+}
+
+/** What a cached summary is valid for: the prompt and the model that wrote it. */
+export function summaryStamp(config: SpecGuardConfig): string {
+  const target = resolveTargets({ provider: config.llm.provider, model: config.llm.model, apiKeyEnv: config.llm.apiKeyEnv, pipeline: 'summarize' })[0];
+  return `${SUMMARY_PROMPT_VERSION}|${target?.model ?? config.llm.model}`;
+}
+
+/** The cache key of one piece of source: its content with the prompt version and model. */
+export const pieceKey = (stamp: string, text: string): string => hashOf(`${stamp}\n${text}`);
+
+interface SummaryCacheFile {
+  version: 2;
+  /** Summary by key: a piece's content hash with the stamp, or a composition of piece keys. */
+  summaries: Record<string, string>;
+}
+
+/** The piece-aware summary cache; a missing, damaged or older file is an empty cache. */
+export async function readSummaryCache(root: string): Promise<Record<string, string>> {
+  const file = path.join(root, SUMMARY_CACHE);
+  if (!(await fileExists(file))) return {};
+  try {
+    const parsed = JSON.parse(await readFile(file)) as Partial<SummaryCacheFile>;
+    return parsed.version === 2 && parsed.summaries ? parsed.summaries : {};
+  } catch {
+    return {};
+  }
+}
+
+/** One request for a summary: a whole small file, one piece of a long file, or the composition of a long file's pieces. */
+interface Unit {
+  /** The path (or `path#part`) the answer is filed under. */
+  id: string;
+  key: string;
+  /** What the host agent sees under the id when units go in one batch. */
+  body: string;
+  /** The whole prompt when the unit goes alone. */
+  prompt: string;
+}
+
+interface UnitContext {
+  host: boolean;
+  concurrency: number;
+  tally?: CallTally;
+  done?: Set<string>;
+  /** Summaries paid for so far, kept here so a failed call does not hide the ones that succeeded. */
+  fresh: number;
+}
+
+/** Summarise the units that are not in the cache, in place in `cache`. Returns the summaries by unit id. */
+async function summarizeUnits(
   config: SpecGuardConfig,
-  files: SourceFile[],
-  opts: { concurrency?: number; onLog?: (line: string) => void } = {},
-): Promise<Record<string, string>> {
-  const root = rootOf(config);
-  const cacheFile = path.join(root, SUMMARY_CACHE);
-  let cache: Record<string, { hash: string; summary: string }> = {};
-  if (await fileExists(cacheFile)) {
-    try {
-      cache = JSON.parse(await readFile(cacheFile)) as typeof cache;
-    } catch {
-      cache = {};
+  units: Unit[],
+  cache: Record<string, string>,
+  ctx: UnitContext,
+): Promise<{ out: Map<string, string>; waiting: boolean }> {
+  const out = new Map<string, string>();
+  const todo: Unit[] = [];
+  for (const u of units) {
+    const hit = cache[u.key];
+    if (hit === undefined) todo.push(u);
+    else {
+      out.set(u.id, hit);
+      ctx.done?.add(u.key);
     }
   }
-  const out: Record<string, string> = {};
-  const queue = [...files];
-  let fresh = 0;
-  // A summary is only reusable for the same file content, prompt and model: a better model or prompt must not be served stale text.
-  const summaryTarget = resolveTargets({ provider: config.llm.provider, model: config.llm.model, apiKeyEnv: config.llm.apiKeyEnv, pipeline: 'summarize' })[0];
-  const stamp = `${SUMMARY_PROMPT_VERSION}|${summaryTarget?.model ?? config.llm.model}`;
+  let waiting = false;
+  const keep = (u: Unit, summary: string): void => {
+    const text = clamp(summary);
+    cache[u.key] = text;
+    out.set(u.id, text);
+    ctx.done?.add(u.key);
+    ctx.fresh += 1;
+  };
+  const call = { provider: config.llm.provider, model: config.llm.model, apiKeyEnv: config.llm.apiKeyEnv, pipeline: 'summarize' };
 
-  if (summaryTarget && usesHostAgent(summaryTarget)) {
+  if (ctx.host) {
     // The host agent answers whole batches: a request per file would be hundreds of tiny tasks.
-    const todo: Array<{ file: SourceFile; text: string; hash: string }> = [];
-    for (const file of files) {
-      const text = await readCapped(file.abs);
-      const hash = hashOf(`${stamp}\n${text}`);
-      const hit = cache[file.rel];
-      if (hit?.hash === hash) out[file.rel] = hit.summary;
-      else todo.push({ file, text, hash });
-    }
-    let waiting = false;
     for (let at = 0; at < todo.length; ) {
-      const batch: typeof todo = [];
+      const batch: Unit[] = [];
       let chars = 0;
-      while (at < todo.length && batch.length < HOST_BATCH_FILES && (batch.length === 0 || chars + todo[at].text.length <= HOST_BATCH_CHARS)) {
-        batch.push(todo[at]);
-        chars += todo[at].text.length;
+      while (at < todo.length && batch.length < HOST_BATCH_FILES && (batch.length === 0 || chars + todo[at]!.body.length <= HOST_BATCH_CHARS)) {
+        batch.push(todo[at]!);
+        chars += todo[at]!.body.length;
         at += 1;
       }
       try {
+        ctx.tally?.add('summarize');
         const res = await llmGenerateObject({
-          provider: config.llm.provider,
-          model: config.llm.model,
-          apiKeyEnv: config.llm.apiKeyEnv,
-          pipeline: 'summarize',
+          ...call,
           system: SUMMARY_SYSTEM,
           prompt:
             `Summarise each of the ${batch.length} files below. Answer with one entry per file, using the exact path shown.\n\n` +
-            batch.map((b) => `=== FILE: ${b.file.rel}\n${b.text}\n=== END FILE`).join('\n\n'),
+            batch.map((b) => `=== FILE: ${b.id}\n${b.body}\n=== END FILE`).join('\n\n'),
           schema: BatchSummarySchema,
         });
         const byPath = new Map(res.summaries.map((e) => [e.path, e.summary]));
         for (const b of batch) {
-          const summary = byPath.get(b.file.rel);
-          if (!summary) continue;
-          cache[b.file.rel] = { hash: b.hash, summary };
-          out[b.file.rel] = summary;
-          fresh += 1;
+          const summary = byPath.get(b.id);
+          if (summary) keep(b, summary);
         }
       } catch (err) {
         if (err instanceof AgentWorkPendingError) {
@@ -163,52 +219,143 @@ export async function summarizeFiles(
         throw err;
       }
     }
-    if (fresh > 0) {
-      await writeFile(cacheFile, JSON.stringify(cache, null, 2) + '\n');
-      opts.onLog?.(`[info] summarised ${fresh} file(s), ${files.length - fresh} from cache`);
-    }
-    if (waiting) throw new AgentWorkPendingError(pendingThisRun());
-    return out;
+    return { out, waiting };
   }
 
+  const queue = [...todo];
+  let failure: unknown;
   const worker = async (): Promise<void> => {
-    for (let file = queue.shift(); file; file = queue.shift()) {
-      const text = await readCapped(file.abs);
-      const hash = hashOf(`${stamp}\n${text}`);
-      const hit = cache[file.rel];
-      if (hit?.hash === hash) {
-        out[file.rel] = hit.summary;
-        continue;
+    for (let u = queue.shift(); u && failure === undefined; u = queue.shift()) {
+      try {
+        ctx.tally?.add('summarize');
+        const res = await llmGenerateObject({ ...call, system: SUMMARY_SYSTEM, prompt: u.prompt, schema: SummarySchema });
+        keep(u, res.summary);
+      } catch (err) {
+        failure ??= err;
       }
-      const res = await llmGenerateObject({
-        provider: config.llm.provider,
-        model: config.llm.model,
-        apiKeyEnv: config.llm.apiKeyEnv,
-        pipeline: 'summarize',
-        system: SUMMARY_SYSTEM,
-        prompt: `File: ${file.rel}\n\n--- SOURCE START ---\n${text}\n--- SOURCE END ---`,
-        schema: SummarySchema,
-      });
-      cache[file.rel] = { hash, summary: res.summary };
-      out[file.rel] = res.summary;
-      fresh += 1;
     }
   };
+  // Every worker finishes its call before this returns, so what was paid for is in the cache whether or not a call failed.
+  await Promise.all(Array.from({ length: Math.min(ctx.concurrency, todo.length || 1) }, worker));
+  if (failure !== undefined) throw failure;
+  return { out, waiting };
+}
+
+/**
+ * One-line summaries per file from the fast model, cached by content hash so unchanged files cost nothing on the next
+ * run. A file over the per-file cap is summarised piece by piece and the piece summaries composed in one more call;
+ * when one piece changes only that piece and the composition are summarised again.
+ */
+export async function summarizeFiles(
+  config: SpecGuardConfig,
+  files: SourceFile[],
+  opts: { concurrency?: number; onLog?: (line: string) => void; tally?: CallTally; done?: Set<string> } = {},
+): Promise<Record<string, string>> {
+  const root = rootOf(config);
+  const cache = await readSummaryCache(root);
+  const stamp = summaryStamp(config);
+  const summaryTarget = resolveTargets({ provider: config.llm.provider, model: config.llm.model, apiKeyEnv: config.llm.apiKeyEnv, pipeline: 'summarize' })[0];
+  const ctx: UnitContext = { host: Boolean(summaryTarget && usesHostAgent(summaryTarget)), concurrency: opts.concurrency ?? 6, tally: opts.tally, done: opts.done, fresh: 0 };
+
+  const pieceUnits: Unit[] = [];
+  const composed: Array<{ file: SourceFile; pieces: SourcePiece[]; ids: string[]; keys: string[]; omitted: number }> = [];
+  const single = new Map<string, string>();
+  const limits = fileLimits(config, opts.onLog);
+  for (const file of files) {
+    // The size is checked before the file is read, so a huge file is never loaded.
+    const tooBig = oversizeReason(await fileSize(file.abs), limits.maxBytes);
+    const text = tooBig ? '' : await readFile(file.abs);
+    const skipped = tooBig ?? skipReason(text, limits.maxBytes);
+    if (skipped) {
+      opts.onLog?.(`[skip] ${file.rel}: ${skipped}; not summarised`);
+      continue;
+    }
+    const all = splitIntoPieces(file.rel, text);
+    const pieces = all.slice(0, limits.maxPieces);
+    const omitted = all.length - pieces.length;
+    if (omitted > 0) opts.onLog?.(`[warn] ${file.rel}: ${all.length} parts; only the first ${pieces.length} are summarised`);
+    if (all.length === 1) {
+      pieceUnits.push({ id: file.rel, key: pieceKey(stamp, text), body: text, prompt: `File: ${file.rel}\n\n--- SOURCE START ---\n${text}\n--- SOURCE END ---` });
+      single.set(file.rel, file.rel);
+      continue;
+    }
+    const ids = pieces.map((p) => `${file.rel}#${p.index + 1}`);
+    const keys = pieces.map((p) => pieceKey(stamp, p.text));
+    pieces.forEach((p, i) =>
+      pieceUnits.push({
+        id: ids[i]!,
+        key: keys[i]!,
+        body: p.text,
+        prompt: `File: ${file.rel} (part ${p.index + 1} of ${all.length}, from line ${p.startLine})\n\n--- SOURCE START ---\n${p.text}\n--- SOURCE END ---`,
+      }),
+    );
+    composed.push({ file, pieces, ids, keys, omitted });
+  }
+
+  const out: Record<string, string> = {};
   try {
-    await Promise.all(Array.from({ length: Math.min(opts.concurrency ?? 6, files.length || 1) }, worker));
+    const first = await summarizeUnits(config, pieceUnits, cache, ctx);
+    for (const id of single.keys()) {
+      const summary = first.out.get(id);
+      if (summary !== undefined) out[id] = summary;
+    }
+    if (first.waiting) throw new AgentWorkPendingError(pendingThisRun());
+
+    const composeUnits: Unit[] = [];
+    for (const c of composed) {
+      const parts = c.pieces.map((p, i) => `${i + 1}. ${p.signature}: ${first.out.get(c.ids[i]!) ?? ''}`).join('\n');
+      const more = c.omitted > 0 ? ` Only its first ${c.pieces.length} parts of ${c.pieces.length + c.omitted} were read.` : '';
+      const body = `This file is long, so it was summarised in ${c.pieces.length} parts.${more} Combine the part summaries below into one summary of the whole file.\n\n${parts}`;
+      composeUnits.push({ id: c.file.rel, key: hashOf(`${stamp}|compose\n${c.keys.join(',')}`), body, prompt: `File: ${c.file.rel}\n\n${body}` });
+    }
+    const second = await summarizeUnits(config, composeUnits, cache, ctx);
+    for (const u of composeUnits) {
+      const summary = second.out.get(u.id);
+      if (summary === undefined) continue;
+      const omitted = composed.find((c) => c.file.rel === u.id)?.omitted ?? 0;
+      // The note is added after caching, so it never makes the summary longer than the cap in the cache.
+      out[u.id] = omitted > 0 ? `${summary} [partial: ${omitted} later part(s) of this long file were not read]` : summary;
+    }
+    if (second.waiting) throw new AgentWorkPendingError(pendingThisRun());
   } finally {
     // Paid-for summaries are kept even when a later call fails, so the retry only pays for what is missing.
-    if (fresh > 0) {
-      await writeFile(cacheFile, JSON.stringify(cache, null, 2) + '\n');
-      opts.onLog?.(`[info] summarised ${fresh} file(s), ${files.length - fresh} from cache`);
+    if (ctx.fresh > 0) {
+      const file: SummaryCacheFile = { version: 2, summaries: cache };
+      await writeFile(path.join(root, SUMMARY_CACHE), JSON.stringify(file, null, 2) + '\n');
+      opts.onLog?.(`[info] summarised ${ctx.fresh} piece(s) from ${files.length} file(s), the rest from cache`);
     }
   }
   return out;
 }
 
 /**
+ * An outline of a file too long to show: one line per piece with where it starts, its declaration and its summary.
+ * Stands in for the file's first characters, which would leave out everything past them.
+ */
+export function renderOutline(size: number, pieces: SourcePiece[], summaries: Record<string, string>, stamp: string, totalParts = pieces.length): string {
+  const lines: string[] = [
+    totalParts > pieces.length
+      ? `(outline of the first ${pieces.length} of ${totalParts} parts of a file of ${size} characters; the later parts are not shown)`
+      : `(outline of ${pieces.length} parts of a file of ${size} characters)`,
+  ];
+  let used = lines[0]!.length;
+  for (const [i, p] of pieces.entries()) {
+    const summary = summaries[pieceKey(stamp, p.text)];
+    const line = `L${p.startLine} ${p.signature}${summary ? ` — ${summary}` : ''}`;
+    if (used + line.length + 1 > OUTLINE_MAX_CHARS) {
+      lines.push(`… and ${pieces.length - i} more parts`);
+      break;
+    }
+    lines.push(line);
+    used += line.length + 1;
+  }
+  return lines.join('\n');
+}
+
+/**
  * Files to show the model in full: interface-like files first (routes, handlers,
  * index/entry files), then the smallest, until the character budget is spent.
+ * `sizes` is how many characters each file takes when shown: its outline, for a file over the cap.
  */
 export function pickKeyFiles(files: SourceFile[], sizes: Record<string, number>, budget = KEY_FILE_BUDGET): SourceFile[] {
   const interfaceLike = (f: SourceFile): number => (/(^|\/)(route|page|api|handler|controller|cli|index|server)[./]|\/api\//i.test(f.rel) ? 0 : 1);
@@ -262,12 +409,28 @@ export interface SynthesizeInput {
   systemTitle: string;
 }
 
-export async function synthesizeCapability(config: SpecGuardConfig, input: SynthesizeInput): Promise<Synth> {
+export async function synthesizeCapability(config: SpecGuardConfig, input: SynthesizeInput, tally?: CallTally): Promise<Synth> {
+  // A file over the cap is shown as an outline of its pieces; every other file is shown as it is.
+  const shown: Record<string, string> = {};
   const sizes: Record<string, number> = {};
-  for (const f of input.ownedFiles) sizes[f.rel] = (await readFile(f.abs)).length;
+  let cache: Record<string, string> | undefined;
+  const stamp = summaryStamp(config);
+  for (const f of input.ownedFiles) {
+    const limits = fileLimits(config);
+    const tooBig = oversizeReason(await fileSize(f.abs), limits.maxBytes);
+    const text = tooBig ? '' : await readFile(f.abs);
+    const skipped = tooBig ?? skipReason(text, limits.maxBytes);
+    if (skipped) {
+      shown[f.rel] = `(not shown: ${skipped})`;
+    } else if (text.length > MAX_FILE_CHARS) {
+      cache ??= await readSummaryCache(rootOf(config));
+      const all = splitIntoPieces(f.rel, text);
+      shown[f.rel] = renderOutline(text.length, all.slice(0, limits.maxPieces), cache, stamp, all.length);
+    } else shown[f.rel] = text;
+    sizes[f.rel] = shown[f.rel]!.length;
+  }
   const key = pickKeyFiles(input.ownedFiles, sizes);
-  const keyBlocks: string[] = [];
-  for (const f of key) keyBlocks.push(`### ${f.rel}\n${await readCapped(f.abs)}`);
+  const keyBlocks: string[] = key.map((f) => `### ${f.rel}\n${shown[f.rel]}`);
 
   const prompt = [
     `System: ${input.systemTitle}`,
@@ -287,6 +450,7 @@ export async function synthesizeCapability(config: SpecGuardConfig, input: Synth
     .filter((s) => s !== '')
     .join('\n');
 
+  tally?.add('spec-draft');
   return llmGenerateObject({
     provider: config.llm.provider,
     model: config.llm.model,
