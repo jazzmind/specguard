@@ -13,3 +13,5 @@ affects:
 ## Decision
 
 Upgrade zod from ^3.25.76 to ^4.6.7. Parsed config, workspace, contract, catalog, snapshot and API values are unchanged for the same input (pinned by tests/regression/zod-behaviour.test.ts); only validation message wording changes. Config llm and the feature catalog's tests block use prefault so inner defaults still apply; enum-keyed records use partialRecord to stay non-exhaustive. Reason: zod 3 is the legacy line, and the AI SDK and MCP SDK both support 4.
+
+Follow-up from review: workspace rollup records use partialRecord; schema errors go through one formatter (src/core/zod-format.ts) that names the received value for enum and literal failures and reports a rejected record key's own message; the test.layers key check names the valid layers. Plugin `mcpParams` must now be zod 4 schemas: a plugin that builds them with zod 3 is not registered on the MCP server, and the reason is logged (documented in the plugins guide). The plugin manifests were brought to 0.7.4 to match the package.

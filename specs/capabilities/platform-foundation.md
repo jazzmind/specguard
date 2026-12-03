@@ -7,6 +7,7 @@ value: Every SpecGuard capability runs on one predictable engine for configurati
 status: active
 sources:
   - "src/core/config.ts"
+  - "src/core/zod-format.ts"
   - "src/core/llm.ts"
   - "src/core/llm-provider-ids.ts"
   - "src/core/llm-providers.ts"

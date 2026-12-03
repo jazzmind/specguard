@@ -9,6 +9,7 @@
  *   - Workspace manifest: <workspace>/.specguard/workspace.json
  *   - Contract graph:     <workspace>/.specguard/contracts.json
  */
+import { formatZodIssues } from './zod-format.js';
 import path from 'node:path';
 import { z } from 'zod';
 import { readFile, fileExists } from './reader.js';
@@ -178,9 +179,7 @@ export async function loadContractGraph(workspaceRoot: string): Promise<Contract
 
   const result = contractGraphSchema.safeParse(parsed);
   if (!result.success) {
-    const errors = result.error.issues
-      .map((e) => `${e.path.join('.')}: ${e.message}`)
-      .join('; ');
+    const errors = formatZodIssues(result.error, parsed, '');
     throw new ConfigInvalidError(`contracts.json is invalid: ${errors}`, result.error);
   }
 

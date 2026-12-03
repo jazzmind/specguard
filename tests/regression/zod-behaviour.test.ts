@@ -17,7 +17,7 @@ import { SynthSchema } from '../../src/pipelines/spec-synth.js';
 import { picksSchema } from '../../src/plugins/contract-mappings/llm-pass.js';
 import { CatalogFeatureSchema, parseCatalogYaml, parseFeatureList } from '../../src/plugins/feature-catalog/catalog.js';
 import { experienceSchema } from '../../src/core/experience.js';
-import { WorkspaceRollupSchema } from '../../src/core/workspace-rollup.js';
+import { WorkspaceRollupSchema, rollupWorkspace } from '../../src/core/workspace-rollup.js';
 import { Api } from '../../src/server/api.js';
 import { ConfigInvalidError } from '../../src/core/errors.js';
 
@@ -207,6 +207,19 @@ const cases: Record<string, () => unknown> = {
   'synth/err': () => parseWith(SynthSchema, { users: 'u', requirements: [] }),
   'picks/ok': () => parseWith(picksSchema, { picks: [{ providerId: 3, reason: 'r', confidence: 0.5 }, { providerId: 'x', reason: 'r', confidence: 1 }] }),
   'picks/err': () => parseWith(picksSchema, { picks: [{ providerId: true, reason: 1, confidence: 2 }] }),
+  'rollup/partial-keys': () => {
+    const base: any = rollupWorkspace('w', [], '2026-01-01T00:00:00Z');
+    base.totals.layers = { unit: { required: 1, proven: 1, failed: 0, stale: 0, missing: 0 } };
+    base.totals.security.open = { high: 1 };
+    return parseWith(WorkspaceRollupSchema, base);
+  },
+  'rollup/bad-layer-key': () => {
+    const base: any = rollupWorkspace('w', [], '2026-01-01T00:00:00Z');
+    base.totals.layers = { bogus: { required: 1, proven: 1, failed: 0, stale: 0, missing: 0 } };
+    return parseWith(WorkspaceRollupSchema, base);
+  },
+  'config/err-enum-received': rawConfig({ apps: [APP], remediate: { sandbox: 'vm' }, enforce: { default: 'loud' }, validate: { guardrails: { deny: [1] } } }),
+  'workspace/err-enum-received': workspaceCase({ version: '1', name: 'w', units: { u: { path: 'p', kind: 'x' } } }),
   'experience/err': () => parseWith(experienceSchema, { version: 2 }),
   'rollup/err': () => parseWith(WorkspaceRollupSchema, { layers: {} }),
   // --- feature catalog

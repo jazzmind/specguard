@@ -23233,6 +23233,45 @@ var init_coverage = __esm({
   }
 });
 
+// src/core/zod-format.ts
+function flatten(issue2, base = []) {
+  const path13 = [...base, ...issue2.path];
+  if (issue2.code === "invalid_key" || issue2.code === "invalid_element") {
+    const inner = issue2.issues.flatMap((i) => flatten(i));
+    if (inner.length > 0) return inner.map((i) => ({ path: [...path13, ...i.path], message: i.message, keyIssue: issue2.code === "invalid_key" }));
+  }
+  return [{ path: path13, message: issue2.message, keyIssue: false }];
+}
+function valueAt(input2, path13) {
+  let current = input2;
+  for (const part of path13) {
+    if (current === null || typeof current !== "object") return { found: false };
+    current = current[part];
+  }
+  return { found: current !== void 0, value: current };
+}
+function formatZodIssues(err, input2, root = "(root)") {
+  return err.issues.flatMap((issue2) => {
+    const code = issue2.code;
+    return flatten(issue2).map((flat) => {
+      let message = flat.message;
+      if (input2 !== void 0 && code === "invalid_value" && !flat.keyIssue) {
+        const at = valueAt(input2, flat.path);
+        if (at.found) message += `, received ${show(at.value)}`;
+      }
+      const where = flat.path.length > 0 ? flat.path.map(String).join(".") : root;
+      return `${where}: ${message}`;
+    });
+  }).join("; ");
+}
+var show;
+var init_zod_format = __esm({
+  "src/core/zod-format.ts"() {
+    "use strict";
+    show = (value) => typeof value === "string" ? `'${value}'` : JSON.stringify(value);
+  }
+});
+
 // src/core/exit-codes.ts
 var ExitCode;
 var init_exit_codes = __esm({
@@ -23926,12 +23965,6 @@ __export(config_exports, {
   loadConfig: () => loadConfig
 });
 import path4 from "node:path";
-function formatZodError(err) {
-  return err.issues.map((e) => {
-    const where = e.path.length > 0 ? e.path.join(".") : "(root)";
-    return `${where}: ${e.message}`;
-  }).join("; ");
-}
 function isPlainObject2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -24002,7 +24035,7 @@ async function loadConfig(cwd = process.cwd(), opts = {}) {
   }
   const result = configSchema.safeParse(parsed);
   if (!result.success) {
-    throw new ConfigInvalidError(formatZodError(result.error), result.error);
+    throw new ConfigInvalidError(formatZodIssues(result.error, parsed), result.error);
   }
   const config2 = result.data;
   config2.rootDir = rootDir;
@@ -24015,7 +24048,7 @@ async function loadConfig(cwd = process.cwd(), opts = {}) {
   configureLlm({ rootDir, llm: config2.llm });
   return config2;
 }
-var regexSource, gitRefName, gitRemoteName, notesRefName, insidePath, appSourcesSchema, appSecuritySchema, appConfigSchema, runnersSchema, llmTargetSchema, llmObjectSchema, llmSchema, triggersSchema, healSchema, matrixSchema, authProfileSchema, validateSchema, pathsSchema, featureStateSchema, remediateSchema, granularitySchema, testStrengthSchema, ruleSeverity, testabilityRuleId, testabilitySchema, coverageSchema, mutationSchema, proofStoreSchema, changeSchema, enforceSchema, hooksSchema, approvalsSchema, unrequestedSchema, ciSchema, configSchema, CONFIG_REL2;
+var regexSource, testLayerMap, gitRefName, gitRemoteName, notesRefName, insidePath, appSourcesSchema, appSecuritySchema, appConfigSchema, runnersSchema, llmTargetSchema, llmObjectSchema, llmSchema, triggersSchema, healSchema, matrixSchema, authProfileSchema, validateSchema, pathsSchema, featureStateSchema, remediateSchema, granularitySchema, testStrengthSchema, ruleSeverity, testabilityRuleId, testabilitySchema, coverageSchema, mutationSchema, proofStoreSchema, changeSchema, enforceSchema, hooksSchema, approvalsSchema, unrequestedSchema, ciSchema, configSchema, CONFIG_REL2;
 var init_config = __esm({
   "src/core/config.ts"() {
     "use strict";
@@ -24024,6 +24057,7 @@ var init_config = __esm({
     init_zod();
     init_types();
     init_coverage();
+    init_zod_format();
     init_errors3();
     init_reader();
     init_llm_runtime();
@@ -24041,6 +24075,13 @@ var init_config = __esm({
       },
       { message: "not a valid regular expression" }
     );
+    testLayerMap = external_exports.record(external_exports.string(), external_exports.array(external_exports.string())).superRefine((map2, ctx) => {
+      for (const key of Object.keys(map2)) {
+        if (!TEST_LAYERS.includes(key)) {
+          ctx.addIssue({ code: "custom", path: [key], message: `Invalid test layer, expected one of ${TEST_LAYERS.map((l) => `'${l}'`).join(" | ")}, received '${key}'` });
+        }
+      }
+    });
     gitRefName = external_exports.string().regex(/^[\w][\w./@^~{}:+-]*$/, { message: "not a usable git ref name" });
     gitRemoteName = external_exports.string().regex(/^[\w][\w.-]*$/, { message: "not a usable git remote name" });
     notesRefName = external_exports.string().regex(/^refs\/notes\/[\w][\w./-]*$/, { message: "a notes ref starts with refs/notes/" });
@@ -24078,7 +24119,7 @@ var init_config = __esm({
         timeoutMs: external_exports.number().int().positive().optional(),
         image: external_exports.string().optional(),
         passEnv: external_exports.array(external_exports.string()).optional(),
-        layers: external_exports.partialRecord(external_exports.enum(TEST_LAYERS), external_exports.array(external_exports.string())).optional(),
+        layers: testLayerMap.optional(),
         conditional: external_exports.array(regexSource).optional(),
         coverage: external_exports.object({
           flags: external_exports.string().optional(),

@@ -709,7 +709,7 @@
   },
   "config/err-bad-enum": {
     "ok": false,
-    "error": "Invalid config: hooks.onError: Invalid option: expected one of \"allow\"|\"deny\"; remediate.sandbox: Invalid option: expected one of \"local\"|\"docker\""
+    "error": "Invalid config: hooks.onError: Invalid option: expected one of \"allow\"|\"deny\", received 'nope'; remediate.sandbox: Invalid option: expected one of \"local\"|\"docker\", received 'vm'"
   },
   "config/err-bad-regex": {
     "ok": false,
@@ -729,11 +729,11 @@
   },
   "config/err-record-key-layer": {
     "ok": false,
-    "error": "Invalid config: apps.0.test.layers: Unrecognized key: \"bogus\""
+    "error": "Invalid config: apps.0.test.layers.bogus: Invalid test layer, expected one of 'unit' | 'integration' | 'e2e' | 'security' | 'functional', received 'bogus'"
   },
   "config/err-testability-rule": {
     "ok": false,
-    "error": "Invalid config: testability.rules.bogus: Invalid key in record; testability.rules.T-LONG: Invalid option: expected one of \"off\"|\"warn\"|\"error\"; testability.waive.a.0: not a testability rule id"
+    "error": "Invalid config: testability.rules.bogus: not a testability rule id; testability.rules.T-LONG: Invalid option: expected one of \"off\"|\"warn\"|\"error\", received 'loud'; testability.waive.a.0: not a testability rule id"
   },
   "config/err-types": {
     "ok": false,
@@ -839,7 +839,7 @@
   },
   "workspace/err": {
     "ok": false,
-    "error": "Invalid config: version: Invalid input: expected string, received number; name: Invalid input: expected string, received undefined; repos.a.path: Invalid input: expected string, received number; repos.a.role: Invalid input: expected string, received undefined; units.u.kind: Invalid option: expected one of \"repo\"|\"package\"; units.u.ecosystem: Invalid option: expected one of \"js\"|\"python\"|\"go\"|\"rust\"; source.codeWorkspace: Invalid input: expected string, received undefined"
+    "error": "Invalid config: version: Invalid input: expected string, received number; name: Invalid input: expected string, received undefined; repos.a.path: Invalid input: expected string, received number; repos.a.role: Invalid input: expected string, received undefined; units.u.kind: Invalid option: expected one of \"repo\"|\"package\", received 'x'; units.u.ecosystem: Invalid option: expected one of \"js\"|\"python\"|\"go\"|\"rust\", received 'java'; source.codeWorkspace: Invalid input: expected string, received undefined"
   },
   "workspace/err-repos-null": {
     "ok": false,
@@ -874,7 +874,7 @@
   },
   "contracts/err": {
     "ok": false,
-    "error": "Invalid config: contracts.json is invalid: version: Invalid input: expected string, received number; generatedAt: Invalid input: expected string, received undefined; nodes.0.id: Invalid input: expected string, received number; nodes.0.repo: Invalid input: expected string, received undefined; nodes.0.spec: Invalid input: expected string, received undefined; nodes.0.title: Invalid input: expected string, received undefined; edges.0.provider: Invalid input: expected string, received undefined; edges.0.type: Invalid input: expected string, received undefined; edges.0.surface: Invalid input: expected array, received string; edges.0.lastVerified: Invalid input: expected string, received number; edges.0.source: Invalid option: expected one of \"traceability\"|\"spec-block\"|\"llm\"|\"manual\"|\"workspace\""
+    "error": "Invalid config: contracts.json is invalid: version: Invalid input: expected string, received number; generatedAt: Invalid input: expected string, received undefined; nodes.0.id: Invalid input: expected string, received number; nodes.0.repo: Invalid input: expected string, received undefined; nodes.0.spec: Invalid input: expected string, received undefined; nodes.0.title: Invalid input: expected string, received undefined; edges.0.provider: Invalid input: expected string, received undefined; edges.0.type: Invalid input: expected string, received undefined; edges.0.surface: Invalid input: expected array, received string; edges.0.lastVerified: Invalid input: expected string, received number; edges.0.source: Invalid option: expected one of \"traceability\"|\"spec-block\"|\"llm\"|\"manual\"|\"workspace\", received 'bogus'"
   },
   "locations/ok": {
     "ok": true,
@@ -1369,6 +1369,69 @@
       ]
     }
   },
+  "rollup/partial-keys": {
+    "ok": true,
+    "value": {
+      "data": {
+        "version": 1,
+        "workspace": "w",
+        "generated": "2026-01-01T00:00:00Z",
+        "repos": [],
+        "totals": {
+          "repos": 0,
+          "ignored": 0,
+          "coverage": {
+            "sourceFiles": 0,
+            "unowned": 0,
+            "sourcePct": 0,
+            "capabilities": 0,
+            "claims": 0,
+            "proven": 0,
+            "failed": 0,
+            "stale": 0,
+            "unproven": 0,
+            "incomplete": 0,
+            "provenPct": 0,
+            "testedPct": 0
+          },
+          "layers": {
+            "unit": {
+              "required": 1,
+              "proven": 1,
+              "failed": 0,
+              "stale": 0,
+              "missing": 0
+            }
+          },
+          "security": {
+            "open": {
+              "high": 1
+            },
+            "total": 0
+          }
+        }
+      }
+    }
+  },
+  "rollup/bad-layer-key": {
+    "ok": true,
+    "value": {
+      "issues": [
+        {
+          "path": "totals.layers",
+          "message": "Unrecognized key: \"bogus\""
+        }
+      ]
+    }
+  },
+  "config/err-enum-received": {
+    "ok": false,
+    "error": "Invalid config: enforce.default: Invalid option: expected one of \"observe\"|\"warn\"|\"enforce\", received 'loud'; validate.guardrails.deny.0: Invalid input: expected string, received number; remediate.sandbox: Invalid option: expected one of \"local\"|\"docker\", received 'vm'"
+  },
+  "workspace/err-enum-received": {
+    "ok": false,
+    "error": "Invalid config: units.u.kind: Invalid option: expected one of \"repo\"|\"package\", received 'x'"
+  },
   "experience/err": {
     "ok": true,
     "value": {
@@ -1499,7 +1562,7 @@
   },
   "catalog/yaml-err-version": {
     "ok": false,
-    "error": "Invalid catalog: f.yaml: version: Invalid input: expected 1"
+    "error": "Invalid catalog: f.yaml: version: Invalid input: expected 1, received 2"
   },
   "catalog/yaml-err-feature": {
     "ok": false,

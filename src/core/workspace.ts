@@ -15,6 +15,7 @@ import type { SpecGuardConfig } from './types.js';
 import { ConfigNotFoundError, ConfigInvalidError } from './errors.js';
 import { readFile, fileExists } from './reader.js';
 import { loadConfig } from './config.js';
+import { formatZodIssues } from './zod-format.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -190,16 +191,6 @@ async function findWorkspaceDir(start: string): Promise<string | null> {
   }
 }
 
-/** Format a ZodError into a readable single-line message. */
-function formatZodError(err: z.ZodError): string {
-  return err.issues
-    .map((e) => {
-      const where = e.path.length > 0 ? e.path.join('.') : '(root)';
-      return `${where}: ${e.message}`;
-    })
-    .join('; ');
-}
-
 /** Directory (under the `.code-workspace` file's folder) that holds a workspace's manifest by default. */
 export const CODE_WORKSPACE_MANIFEST_DIR = '.specguard-workspaces';
 /** The `.code-workspace` setting that points at the manifest kept for it. */
@@ -302,7 +293,7 @@ export async function loadWorkspace(cwd: string = process.cwd(), explicit?: stri
 
   const result = workspaceSchema.safeParse(parsed);
   if (!result.success) {
-    throw new ConfigInvalidError(formatZodError(result.error), result.error);
+    throw new ConfigInvalidError(formatZodIssues(result.error, parsed), result.error);
   }
 
   const manifest = result.data as unknown as WorkspaceManifest;

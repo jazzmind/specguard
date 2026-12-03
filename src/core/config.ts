@@ -28,6 +28,7 @@ import {
   type SpecGuardConfig,
 } from './types.js';
 import { COVERAGE_FORMATS } from './coverage.js';
+import { formatZodIssues } from './zod-format.js';
 import { ConfigNotFoundError, ConfigInvalidError } from './errors.js';
 import { readFile, fileExists } from './reader.js';
 import { configureLlm } from './llm-runtime.js';
@@ -52,6 +53,15 @@ const regexSource = z.string().refine(
   },
   { message: 'not a valid regular expression' },
 );
+
+/** Test commands by layer. Keys are checked here, not by a keyed record, so a bad key names the layers it could be. */
+const testLayerMap = z.record(z.string(), z.array(z.string())).superRefine((map, ctx) => {
+  for (const key of Object.keys(map)) {
+    if (!(TEST_LAYERS as readonly string[]).includes(key)) {
+      ctx.addIssue({ code: 'custom', path: [key], message: `Invalid test layer, expected one of ${TEST_LAYERS.map((l) => `'${l}'`).join(' | ')}, received '${key}'` });
+    }
+  }
+});
 
 /** A git ref name or remote name that cannot be read as an option (same rule as `resolveBase`). */
 const gitRefName = z.string().regex(/^[\w][\w./@^~{}:+-]*$/, { message: 'not a usable git ref name' });
@@ -103,7 +113,7 @@ const appConfigSchema = z
         timeoutMs: z.number().int().positive().optional(),
         image: z.string().optional(),
         passEnv: z.array(z.string()).optional(),
-        layers: z.partialRecord(z.enum(TEST_LAYERS), z.array(z.string())).optional(),
+        layers: testLayerMap.optional(),
         conditional: z.array(regexSource).optional(),
         coverage: z
           .object({
@@ -526,16 +536,6 @@ const configSchema = z
 /** Relative path from a repo root to the config file. */
 const CONFIG_REL = path.join('.specguard', 'config.json');
 
-/** Format a ZodError into a readable single-line message. */
-function formatZodError(err: z.ZodError): string {
-  return err.issues
-    .map((e) => {
-      const where = e.path.length > 0 ? e.path.join('.') : '(root)';
-      return `${where}: ${e.message}`;
-    })
-    .join('; ');
-}
-
 type Json = Record<string, unknown>;
 
 function isPlainObject(value: unknown): value is Json {
@@ -624,7 +624,7 @@ export async function loadConfig(cwd: string = process.cwd(), opts: { env?: Node
 
   const result = configSchema.safeParse(parsed);
   if (!result.success) {
-    throw new ConfigInvalidError(formatZodError(result.error), result.error);
+    throw new ConfigInvalidError(formatZodIssues(result.error, parsed), result.error);
   }
 
   // `_comment` and other unknown keys survive via passthrough; cast through the
