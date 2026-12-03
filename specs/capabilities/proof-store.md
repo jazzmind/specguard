@@ -24,6 +24,7 @@ history:
   - 2026-12-02-brief-for-request-49-a-proof-note-keeps
   - 2026-12-03-row-origin-never-ranks-above-its-header
   - 2026-12-03-tree-equal-import-demotes-unverified-can
+  - 2026-12-03-importnote-lowers-the-candidate-s-certif
 tests:
   - "tests/core/contracts-phase3.test.ts"
   - "tests/core/config-phase3.test.ts"
@@ -74,7 +75,7 @@ Since a gate may run outside hosted CI, a note can be written by a local run (ev
 - [ ] Fetching the notes ref reports `no-remote`, `no-ref-on-remote`, `offline` or `auth` as outcomes and never throws, a missing notes ref reads as no notes, a successful fetch is forced and recorded, `proof fetch` can add the notes refspec to the remote's fetch settings once, is quiet and never fails in the background form, and skips a fetch younger than `--if-older` or any background fetch when `proofStore.autoFetch` is `off` <!-- claim: store-fetch-and-configure -->
 - [ ] Writing a note stores exactly the bytes the canonical serialization produced, so the note's digest is the sha256 of the stored blob, creates the ref and pushes without force; a note over 1 MiB is written trimmed with a warning and one over 8 MiB is not written at all <!-- claim: store-write-and-limits -->
 - [ ] When CI merges a note already on the commit that it has not verified through its check run (`existingVerified` off, the default), every row of that note is merged as `local`; CI vouches only for the rows of its own run, so signing the merged bytes cannot promote a forged note <!-- claim: note-merge-demotes-unverified -->
-- [ ] A CI run on a commit whose tree equals the tree of a noted commit imports that note under CI's own header, and unless the candidate passed its check-run verification every imported row is `local`, whatever origin the candidate's rows or header gave them <!-- claim: note-import-demotes-unverified -->
+- [ ] A CI run on a commit whose tree equals the tree of a noted commit imports that note under CI's own header, and unless the candidate passed its check-run verification every imported row is `local`, whatever origin the candidate's rows or header gave them, and the candidate's `certified` statement summary is lowered to `provisional`; a candidate whose header event is `local` is demoted even when marked verified <!-- claim: note-import-demotes-unverified -->
 - [ ] Writers never merge notes with git: a push that loses a race is fetched, re-applied on the new tip and pushed again (at most five rounds with jittered backoff), so writers on different commits all land, and a second note for the same commit is merged with the first, then has its statement summary refreshed <!-- claim: store-concurrent-writers -->
 - [ ] The nearest noted ancestor is found by a topological walk bounded by `proofStore.maxWalk` that reports its distance and whether it was cut short, a note on a commit that is not an ancestor is never read, and a note of a newer version, a corrupt note or one filed under another commit is skipped with a warning while the walk goes on to an older note <!-- claim: store-nearest-ancestor -->
 - [ ] In a shallow clone a walk that finds no note reports itself as truncated, and deepening the clone in steps finds the noted ancestor <!-- claim: store-shallow-clone -->

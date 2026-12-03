@@ -527,6 +527,17 @@ describe('per-row origin [proof-store]', () => {
       expect(imported.importedFrom, name).toEqual({ commit: cand.commit, reason: 'tree-equal' });
       expect(originsOf(imported), name).toEqual({ 'capabilities/x#a': 'local' });
     }
+    // the laptop's certified summary does not ride into the CI-header note
+    for (const cand of Object.values(candidates)) {
+      expect(cand.statement.level).toBe('certified');
+      const imported = importNote(cand, as, false);
+      expect(imported.statement).toMatchObject({ level: 'provisional', counts: { certified: 0, provisional: 1 } });
+      expect(imported.statement.capabilities.map((c) => c.level)).toEqual(['provisional']);
+    }
+    // defence in depth: a local-header candidate is demoted even when marked verified
+    const verifiedLocal = importNote(candidates['local header, ci labels'], as, true);
+    expect(originsOf(verifiedLocal)).toEqual({ 'capabilities/x#a': 'local' });
+    expect(verifiedLocal.statement.level).toBe('provisional');
     // a verified candidate keeps what a CI-header note says, but a local header still caps its rows after the swap only through its own header
     expect(originsOf(importNote(candidates['push header, ci labels'], as, true))).toEqual({ 'capabilities/x#a': 'ci' });
   });

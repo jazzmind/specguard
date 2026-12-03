@@ -308,11 +308,25 @@ const rowOriginIn = (row: NoteRow, note: ProofNote): 'local' | 'ci' => (note.ci.
 
 /**
  * The note CI publishes for a commit whose tree equals the tree of a candidate's commit. The header is CI's own, so the
- * candidate's rows must not borrow it: unless the candidate passed its check-run verification, every row is local.
+ * candidate's rows must not borrow it: unless the candidate passed its check-run verification (and never for a `local`-header candidate), every row is local and
+ * the candidate's `certified` summary is lowered to `provisional`.
  */
 export function importNote(candidate: ProofNote, as: Pick<ProofNote, 'commit' | 'tree' | 'parents' | 'createdAt' | 'ci'>, verified: boolean): ProofNote {
-  const source = verified ? candidate : demoteToLocal(candidate);
-  return { ...source, ...as, importedFrom: { commit: candidate.commit, reason: 'tree-equal' } };
+  // A local-header candidate is demoted even when marked verified: a laptop note is never CI evidence.
+  const trusted = verified && candidate.ci.event !== 'local';
+  const source = trusted ? candidate : demoteToLocal(candidate);
+  // Local rows can only be provisional: the candidate's own certified level must not ride into a note under CI's header.
+  const down = (level: CertLevel): CertLevel => (level === 'certified' ? 'provisional' : level);
+  const summary = candidate.statement;
+  const statement: NoteStatementSummary = trusted
+    ? summary
+    : {
+        ...summary,
+        level: down(summary.level),
+        counts: { ...summary.counts, provisional: (summary.counts.provisional ?? 0) + (summary.counts.certified ?? 0), certified: 0 },
+        capabilities: summary.capabilities.map((c) => ({ ...c, level: down(c.level) })),
+      };
+  return { ...source, statement, ...as, importedFrom: { commit: candidate.commit, reason: 'tree-equal' } };
 }
 
 /**
