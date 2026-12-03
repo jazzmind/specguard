@@ -16,7 +16,8 @@ import type { PlanStore } from '../../core/state/plan-store.js';
 import type { TraceModel } from '../../core/trace.js';
 import type { LlmConfig, SpecGuardConfig } from '../../core/types.js';
 import { UNRESOLVED, type RemediationPlan } from '../../core/remediation-schema.js';
-import { PROJECT_NAME, type Backend, type PutMeta, type SnapshotRecord } from './backend.js';
+import { DEFAULT_BRANCHES, PROJECT_NAME, type Backend, type PutMeta, type SnapshotRecord } from './backend.js';
+import { serially } from '../../core/state/lock.js';
 import { localProject } from '../project.js';
 import type { ProjectInfo, ProjectRegistry, ProjectSource, PublishResult } from '../project.js';
 
@@ -100,6 +101,7 @@ export function centralRegistry(opts: CentralRegistryOptions): CentralRegistry {
       config,
       trace: async () => snapshot.trace as unknown as TraceModel,
       plans,
+      exclusive: (task) => serially(`publish:${record.project}`, task),
       cache: backend.cache(record.project),
     };
   };
@@ -132,9 +134,11 @@ export function centralRegistry(opts: CentralRegistryOptions): CentralRegistry {
       return source;
     },
     latestOnBranch: (project, branch) => (PROJECT_NAME.test(project) ? backend.snapshots.latestOnBranch(project, branch) : Promise.resolve(undefined)),
-    async publish(snapshot, meta) {
+    // Put, plan merge and prune run as one serialised step per project, so the plan store ends on the newest arrival.
+    publish: (snapshot, meta) => serially(`publish:${snapshot.project}`, async () => {
       const record = await backend.snapshots.put(snapshot, meta);
-      if (snapshot.plans[0]) {
+      // The project plan store is the default branch's: another branch's plan is kept in its snapshot, not merged here.
+      if (snapshot.plans[0] && (!snapshot.branch || DEFAULT_BRANCHES.includes(snapshot.branch))) {
         const plans = backend.plans(snapshot.project);
         const incoming = snapshot.plans[0];
         const stored = await plans.read(incoming.id);
@@ -144,6 +148,6 @@ export function centralRegistry(opts: CentralRegistryOptions): CentralRegistry {
       }
       await backend.snapshots.prune(snapshot.project, keep);
       return { project: record.project, snapshotId: record.id, ...(record.commit ? { commit: record.commit } : {}), ...(record.branch ? { branch: record.branch } : {}), ...(record.digest ? { digest: record.digest } : {}) };
-    },
+    }),
   };
 }

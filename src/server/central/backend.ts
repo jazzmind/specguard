@@ -39,8 +39,14 @@ export function nextReceivedAt(previous: string | undefined, now: number = Date.
   return new Date(Number.isFinite(last) && last >= now ? last + 1 : now).toISOString();
 }
 
-/** What orders snapshots by arrival: when the server received it, else (older snapshots) when the client says it was made. */
-export const arrivalKey = (r: Pick<SnapshotRecord, 'receivedAt' | 'createdAt' | 'id'>): string => `${r.receivedAt ?? r.createdAt}\u0000${r.id}`;
+/** The branches a project is shown from, in order of preference. */
+export const DEFAULT_BRANCHES = ['main', 'master'];
+
+/**
+ * What orders snapshots by arrival: when the server received it. A snapshot stored before the server kept that stamp ranks
+ * below every stamped one (its client clock only orders it among its own kind), so a client clock cannot outrank the server's.
+ */
+export const arrivalKey = (r: Pick<SnapshotRecord, 'receivedAt' | 'createdAt' | 'id'>): string => (r.receivedAt ? `1\u0000${r.receivedAt}\u0000${r.id}` : `0\u0000${r.createdAt}\u0000${r.id}`);
 
 export interface SnapshotStore {
   /** Keep a snapshot. Returns its record. */

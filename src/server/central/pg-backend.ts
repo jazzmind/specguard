@@ -16,7 +16,7 @@ import { RemediationPlanSchema, type RemediationPlan } from '../../core/remediat
 import { serially } from '../../core/state/lock.js';
 import { snapshotDigest, type Snapshot } from '../../core/snapshot.js';
 import type { RunManifest, SnapshotDigest } from '../../core/publish-contract.js';
-import { PROJECT_NAME, WORKSPACE_NAME, EvidenceError, arrivalKey, gcPlan, nextReceivedAt, manifestBlobs, newestFirst, runListingOf, PARTIAL_MAX_AGE_MS, type AuditEntry, type Backend, type EvidenceStore, type PutMeta, type RunListing, type StoredRun, type SnapshotRecord, type SnapshotStore, type TokenRecord, type TokenStore, type UsageRow, type WorkspaceDef, type WorkspaceStore } from './backend.js';
+import { PROJECT_NAME, WORKSPACE_NAME, DEFAULT_BRANCHES, EvidenceError, arrivalKey, gcPlan, nextReceivedAt, manifestBlobs, newestFirst, runListingOf, PARTIAL_MAX_AGE_MS, type AuditEntry, type Backend, type EvidenceStore, type PutMeta, type RunListing, type StoredRun, type SnapshotRecord, type SnapshotStore, type TokenRecord, type TokenStore, type UsageRow, type WorkspaceDef, type WorkspaceStore } from './backend.js';
 
 /** The part of a Postgres pool this backend uses. `pg.Pool` satisfies it; so does a pg-mem adapter. */
 export interface Db {
@@ -24,7 +24,6 @@ export interface Db {
   end(): Promise<void>;
 }
 
-const DEFAULT_BRANCHES = ['main', 'master'];
 const MAX_RETRIES = 12;
 
 /** Run once, in order; each statement is idempotent. */
@@ -112,18 +111,23 @@ const RECORD_COLUMNS = 'id, project, branch, commit_sha, created_at, origin, byt
 
 function snapshotStore(db: Db): SnapshotStore {
   const records = async (project: string): Promise<SnapshotRecord[]> =>
-    (await db.query<SnapshotRow>(`SELECT ${RECORD_COLUMNS} FROM sg_snapshots WHERE project = $1 ORDER BY created_at ASC, id ASC`, [project])).rows.map(recordOf);
+    // Oldest arrival first (unstamped legacy records below stamped ones), so `latest` and prune follow the server's order, not a client clock.
+    (await db.query<SnapshotRow>(`SELECT ${RECORD_COLUMNS} FROM sg_snapshots WHERE project = $1`, [project])).rows.map(recordOf).sort((a, b) => arrivalKey(a).localeCompare(arrivalKey(b)));
   const store: SnapshotStore = {
     async put(snapshot: Snapshot, meta?: PutMeta) {
       const body = JSON.stringify(snapshot);
       const id = `${snapshot.createdAt.replace(/[^0-9]/g, '').slice(0, 17)}-${randomBytes(3).toString('hex')}`;
       const digest = snapshotDigest(snapshot);
-      const newest = (await db.query<{ received_at: string }>('SELECT received_at FROM sg_snapshots WHERE project = $1 AND received_at IS NOT NULL ORDER BY received_at DESC LIMIT 1', [snapshot.project])).rows[0]?.received_at;
-      const receivedAt = nextReceivedAt(newest);
-      await db.query(
-        'INSERT INTO sg_snapshots (id, project, branch, commit_sha, created_at, origin, bytes, body, digest, received_at, published_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
-        [id, snapshot.project, snapshot.branch ?? null, snapshot.commit ?? null, snapshot.createdAt, snapshot.origin, Buffer.byteLength(body), body, JSON.stringify(digest), receivedAt, meta?.publishedBy ?? null],
-      );
+      // Stamping and inserting happen together, so two publishes cannot be stamped in the wrong order.
+      const receivedAt = await serially(`snapshots:${snapshot.project}`, async () => {
+        const newest = (await db.query<{ received_at: string }>('SELECT received_at FROM sg_snapshots WHERE project = $1 AND received_at IS NOT NULL ORDER BY received_at DESC LIMIT 1', [snapshot.project])).rows[0]?.received_at;
+        const stamp = nextReceivedAt(newest);
+        await db.query(
+          'INSERT INTO sg_snapshots (id, project, branch, commit_sha, created_at, origin, bytes, body, digest, received_at, published_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+          [id, snapshot.project, snapshot.branch ?? null, snapshot.commit ?? null, snapshot.createdAt, snapshot.origin, Buffer.byteLength(body), body, JSON.stringify(digest), stamp, meta?.publishedBy ?? null],
+        );
+        return stamp;
+      });
       return { id, project: snapshot.project, ...(snapshot.branch ? { branch: snapshot.branch } : {}), ...(snapshot.commit ? { commit: snapshot.commit } : {}), createdAt: snapshot.createdAt, origin: snapshot.origin, bytes: Buffer.byteLength(body), digest, receivedAt, ...(meta?.publishedBy ? { publishedBy: meta.publishedBy } : {}) };
     },
     async latestOnBranch(project, branch) {
@@ -233,12 +237,20 @@ function planStore(db: Db, project: string): PlanStore {
       return row ? parse(row.body) : null;
     },
     async write(plan) {
-      await db.query(
-        `INSERT INTO sg_plans (project, id, rev, body, updated_at) VALUES ($1,$2,1,$3,$4)
-         ON CONFLICT (project, id) DO UPDATE SET body = EXCLUDED.body, rev = sg_plans.rev + 1, updated_at = EXCLUDED.updated_at`,
-        [project, planStem(plan.id), JSON.stringify(plan), new Date().toISOString()],
-      );
-      return `postgres:${project}/${planStem(plan.id)}`;
+      // A write never overwrites a newer revision than the one it saw: it updates only at that revision, else reads again.
+      const stem = planStem(plan.id);
+      for (let attempt = 0; attempt < MAX_RETRIES; attempt += 1) {
+        const row = (await db.query<{ rev: number }>('SELECT rev FROM sg_plans WHERE project = $1 AND id = $2', [project, stem])).rows[0];
+        const now = new Date().toISOString();
+        if (!row) {
+          const inserted = await db.query('INSERT INTO sg_plans (project, id, rev, body, updated_at) VALUES ($1,$2,1,$3,$4) ON CONFLICT (project, id) DO NOTHING', [project, stem, JSON.stringify(plan), now]);
+          if ((inserted.rowCount ?? 0) === 1) return `postgres:${project}/${stem}`;
+          continue;
+        }
+        const written = await db.query('UPDATE sg_plans SET body = $1, rev = rev + 1, updated_at = $2 WHERE project = $3 AND id = $4 AND rev = $5', [JSON.stringify(plan), now, project, stem, Number(row.rev)]);
+        if ((written.rowCount ?? 0) === 1) return `postgres:${project}/${stem}`;
+      }
+      throw new Error(`plan ${stem} is being changed too often to write; try again`);
     },
     async update(id, fn) {
       const resolved = await resolve(id);

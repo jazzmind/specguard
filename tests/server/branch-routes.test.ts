@@ -4,6 +4,7 @@ import { loadConfig } from '../../src/core/config.js';
 import type { RemediationPlan } from '../../src/core/remediation-schema.js';
 import { planToSarif } from '../../src/core/sarif.js';
 import type { Snapshot } from '../../src/core/snapshot.js';
+import type { Backend } from '../../src/server/central/backend.js';
 import { buildSnapshot } from '../../src/pipelines/publish.js';
 import { backendMakers, openPlan, startOn, type BranchServer } from '../helpers/branch-fixture.js';
 import { makeV2Repo } from '../helpers/v2-repo.js';
@@ -70,6 +71,42 @@ describe.each(backendMakers)('branch routes: %s [branch-routes]', (_name, make) 
     expect(y.plan.id).toBe('plan-b');
     // A snapshot stored without a runner reads as unknown.
     expect(y.runner).toEqual({ kind: 'unknown' });
+  });
+
+  // [claims: capabilities/gate-publish-anywhere#publish-serialised-per-project]
+  it('keeps a PATCH on a plan item that lands while a publish is merging that plan', async () => {
+    const inner = await make();
+    let armed: (() => Promise<void>) | undefined;
+    // After the publish reads the stored plan, a PATCH is sent and given time to finish: unserialised, the publish then writes its stale merge over it.
+    const backend: Backend = {
+      ...inner,
+      plans: (project) => {
+        const store = inner.plans(project);
+        return {
+          ...store,
+          read: async (id) => {
+            const plan = await store.read(id);
+            const fire = armed;
+            armed = undefined;
+            if (fire && plan) await fire();
+            return plan;
+          },
+        };
+      },
+    };
+    started = await startOn(backend);
+    const s = started;
+    const t = await tokens(s);
+    expect((await post(s, t.maint, await snap({ branch: 'main', commit: 'm1', plan: openPlan('plan-1') }))).status).toBe(201);
+    let patched: Promise<Response> | undefined;
+    armed = async () => {
+      patched = fetch(`${s.base}/api/v1/projects/demo/security/plans/plan-1/items/plan-1-0`, { method: 'PATCH', headers: { ...auth(t.maint), 'content-type': 'application/json' }, body: JSON.stringify({ status: 'in-progress' }) });
+      await new Promise((r) => setTimeout(r, 300));
+    };
+    expect((await post(s, t.maint, await snap({ branch: 'main', commit: 'm2', plan: openPlan('plan-1') }))).status).toBe(201);
+    expect((await patched!).status).toBe(200);
+    const stored = (await s.backend.plans('demo').read('plan-1'))!;
+    expect(stored.items.find((i) => i.id === 'plan-1-0')!.status).toBe('in-progress');
   });
 
   // [claims: capabilities/gate-publish-anywhere#branch-plan-route]
@@ -139,6 +176,42 @@ describe.each(backendMakers)('branch routes: %s [branch-routes]', (_name, make) 
     const entry = audit.find((a) => a.action === 'write.refused');
     expect(entry?.detail).toMatch(/snapshots/);
     expect(entry?.detail).toMatch(/maintainer/);
+  });
+
+  // [claims: capabilities/gate-publish-anywhere#default-branch-plan-store]
+  // [claims: capabilities/gate-publish-anywhere#branch-plan-route]
+  // [claims: capabilities/gate-publish-anywhere#branch-sarif-route]
+  it('keeps the unbranched reads on the default branch after a feature branch publishes last', async () => {
+    const { s, t } = await start();
+    const planA = openPlan('plan-a', 1, 'src/a.ts');
+    const planB = openPlan('plan-b', 2, 'src/b.ts');
+    await post(s, t.maint, await snap({ branch: 'main', commit: 'm1', plan: planA }));
+    const storeAfterMain = JSON.stringify(await s.backend.plans('demo').read('latest'));
+    await post(s, t.maint, await snap({ branch: 'feat/x', commit: 'cx1', plan: planB }));
+
+    expect(JSON.stringify(await s.backend.plans('demo').read('latest'))).toBe(storeAfterMain);
+    expect(await s.backend.plans('demo').read('plan-b')).toBeNull();
+    const plain = (await (await get(s, t.viewer, 'plans/latest')).json()) as RemediationPlan;
+    expect(plain.id).toBe('plan-a');
+    expect(await (await get(s, t.viewer, 'sarif')).text()).toBe(cliSarifText(plain));
+    const feat = (await (await get(s, t.viewer, 'plans/latest?branch=feat%2Fx')).json()) as { plan: RemediationPlan };
+    expect(feat.plan.id).toBe('plan-b');
+    expect(await (await get(s, t.viewer, 'sarif?branch=feat%2Fx')).text()).toBe(cliSarifText(planB));
+  });
+
+  // [claims: capabilities/gate-publish-anywhere#default-branch-plan-store]
+  it('merges the plans of master and of an unbranched snapshot, and leaves the store empty for a feature-only project', async () => {
+    const { s, t } = await start();
+    await post(s, t.maint, await snap({ branch: 'feat/only', commit: 'f1', plan: openPlan('plan-f') }));
+    expect(await s.backend.plans('demo').read('latest')).toBeNull();
+    expect((await get(s, t.viewer, 'sarif')).status).toBe(404);
+
+    await post(s, t.maint, await snap({ branch: 'master', commit: 'ms1', plan: openPlan('plan-master') }));
+    expect(((await s.backend.plans('demo').read('latest')) as RemediationPlan).id).toBe('plan-master');
+    const unbranched = await snap({ commit: 'u1', plan: openPlan('plan-none') });
+    delete unbranched.branch;
+    await post(s, t.maint, unbranched);
+    expect(((await s.backend.plans('demo').read('latest')) as RemediationPlan).id).toBe('plan-none');
   });
 
   // [claims: capabilities/gate-publish-anywhere#server-runner-strict]

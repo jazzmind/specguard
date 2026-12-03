@@ -28,6 +28,8 @@ export interface ProjectSource {
   /** The trace model: system, capabilities, claims, tests, proofs. */
   trace(): Promise<TraceModel>;
   plans: PlanStore;
+  /** Runs a plan change as a step that cannot interleave with a publish to the same project. Absent where nothing else writes plans. */
+  exclusive?<T>(task: () => Promise<T>): Promise<T>;
   cache: ContentCache;
   /** Where the project's proofs live, when this source can accept new ones. */
   ledger?: LedgerStore;
