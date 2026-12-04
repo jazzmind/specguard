@@ -405,33 +405,10 @@ const PLATFORM = /\b(enforcedPlatform|platform)\s*\(\s*(['"])([^'"]*)\2\s*\)/g;
 const CONSTRAINT = /\b(strictly|require|prefer)\s*(?:\(\s*)?(['"])([^'"\n]*)\2|\brejectAll\s*\(/g;
 /** A script that pulls in another file can define or change anything. */
 const APPLY_FROM = /\bapply\s*\(?\s*from\b/;
-/** Words that change which version resolves, whatever the coordinate says. Matched in code, with strings and comments blanked. */
-const RESOLUTION_WORDS = /\b(resolutionStrategy|force|eachDependency|useVersion|useTarget|dependencySubstitution|substitute|constraints|allprojects|subprojects|configureEach|enforcedPlatform)\b|\bconfigurations\s*\.\s*all\b/g;
-const MAP_DEP = /\bgroup\s*[:=]\s*(['"])([\w.-]+)\1\s*,\s*name\s*[:=]\s*(['"])([\w.-]+)\3/g;
-
-/** The code with every single-line string and every comment blanked to spaces (comments are already blank in `src`). */
-function blankStrings(src: string): string {
-  let out = '';
-  let at = 0;
-  for (let i = 0; i < src.length; i += 1) {
-    const ch = src[i]!;
-    if (ch !== '"' && ch !== "'") continue;
-    let j = i + 1;
-    while (j < src.length && src[j] !== ch && src[j] !== '\n') j += src[j] === '\\' ? 2 : 1;
-    const end = Math.min(src[j] === ch ? j + 1 : j, src.length);
-    out += src.slice(at, i) + ' '.repeat(end - i);
-    at = i = end - 1;
-  }
-  return out + src.slice(at);
-}
-
 interface Gradle {
   /** The text uses syntax the parser reads differently from Groovy or Kotlin (see blankComments). */
   nestedComment: boolean;
   applyFrom: boolean;
-  /** Resolution-changing words found in the code, and `group:artifact` pairs declared more than once. */
-  resolution: string[];
-  duplicates: string[];
   deps: Map<string, Entry>;
   platforms: Set<string>;
   constraints: string[];
@@ -505,7 +482,7 @@ function blankComments(src: string, kotlin: boolean): { text: string; nested: bo
 
 function readGradle(raw: string, kotlin: boolean): Gradle {
   const { text: src, nested } = blankComments(raw, kotlin);
-  const g: Gradle = { nestedComment: nested, applyFrom: APPLY_FROM.test(src), resolution: [...new Set([...blankStrings(src).matchAll(RESOLUTION_WORDS)].map((m) => m[1] ?? 'configurations.all'))], duplicates: [], deps: new Map(), platforms: new Set(), constraints: [], unreadable: [] };
+  const g: Gradle = { nestedComment: nested, applyFrom: APPLY_FROM.test(src), deps: new Map(), platforms: new Set(), constraints: [], unreadable: [] };
   // Blank every platform() call in one pass over the match offsets, so many calls stay linear.
   let rest = '';
   let at = 0;
@@ -524,8 +501,6 @@ function readGradle(raw: string, kotlin: boolean): Gradle {
     count.set(pkg, n);
     g.deps.set(`${pkg}#${n}`, { pkg, version: m[4] });
   }
-  for (const m of rest.matchAll(MAP_DEP)) count.set(`${m[2]}:${m[4]}`, (count.get(`${m[2]}:${m[4]}`) ?? 0) + 1);
-  g.duplicates = [...count].filter(([, n]) => n > 1).map(([k]) => k);
   return g;
 }
 
@@ -536,8 +511,6 @@ function classifyGradle(before: string, after: string, c: Collector, kotlin: boo
   if (a.nestedComment || b.nestedComment) return c.refuse('the file has a nested block comment, a triple-quoted string, a string template that holds a quote or spans lines, or a slash outside any string or comment, which Groovy and Kotlin read differently, so the parser does not guess what is commented out');
   if (a.applyFrom || b.applyFrom) return c.refuse('the script applies another file (apply from), which can define or change any version, so the parser does not read it');
 
-  for (const w of new Set([...a.resolution, ...b.resolution])) c.refuse(`the script uses ${w}, which can change the version that resolves whatever the coordinate says, so the parser does not read it`);
-  for (const d of new Set([...a.duplicates, ...b.duplicates])) c.refuse(`${quote(d)} is declared more than once, so the parser cannot tell which version wins`, d);
   // A dynamic version or a constraint block is refused whether or not it changed.
   for (const k of new Set([...a.constraints, ...b.constraints])) c.refuse(`it uses a ${k} version constraint, which the parser does not read`);
 
@@ -587,7 +560,29 @@ function classifyLock(before: string, after: string, c: Collector): void {
 // ---------------------------------------------------------------------------------------------------------------
 
 /** Every dependency version change in one JVM manifest, or the reasons the parser would not decide. */
-export function classifyJvmManifest(file: string, before: string, after: string): JvmResult {
+export interface JvmFileText {
+  file: string;
+  before: string;
+  after: string;
+}
+
+const dirName = (file: string): string => {
+  const f = file.replace(/\\/g, '/');
+  return f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : '';
+};
+
+/** The changed gradle.lockfile in the script's own directory, or else at the root. */
+function findLockfile(file: string, others: JvmFileText[]): JvmFileText | undefined {
+  const changed = others.filter((o) => baseName(o.file) === 'gradle.lockfile' && o.before !== o.after);
+  return changed.find((o) => dirName(o.file) === dirName(file)) ?? changed.find((o) => dirName(o.file) === '');
+}
+
+/**
+ * Every dependency version change in one JVM manifest, or the reasons the parser would not decide. A Gradle script
+ * change is classified only through the gradle.lockfile changed beside it (in `others`), because the script alone
+ * cannot say which version resolves.
+ */
+export function classifyJvmManifest(file: string, before: string, after: string, others: JvmFileText[] = []): JvmResult {
   const c = new Collector();
   try {
     const name = baseName(file);
@@ -607,7 +602,32 @@ export function classifyJvmManifest(file: string, before: string, after: string)
         c.refuse(`${file} has a line longer than ${MAX_GRADLE_LINE} characters, so the parser does not read it`);
         return { changes: c.changes, refusals: c.refusals };
       }
-      classifyGradle(before, after, c, name.endsWith('.kts'));
+      // The script is only a structural guard: its changed lines must be bare literal declarations.
+      const sc = new Collector();
+      classifyGradle(before, after, sc, name.endsWith('.kts'));
+      if (sc.changes.length > 0 && sc.refusals.length === 0) sc.accountForEdits(file, before, after);
+      const script = sc.finish(file, before, after);
+      for (const r of script.refusals) c.refuse(r.reason, r.package);
+      const lock = findLockfile(file, others);
+      if (!lock) {
+        c.refuse('a Gradle script change is compared only through its gradle.lockfile, and no gradle.lockfile changed alongside it in this diff');
+        return { changes: c.changes, refusals: c.refusals };
+      }
+      if (lock.before.length > MAX_TEXT || lock.after.length > MAX_TEXT) {
+        c.refuse(`${lock.file} is larger than ${MAX_TEXT} characters, so the parser does not read it`);
+        return { changes: c.changes, refusals: c.refusals };
+      }
+      // The bump kinds come from the lockfile's diff alone.
+      const lc = new Collector();
+      classifyLock(lock.before, lock.after, lc);
+      if (lc.changes.length > 0 && lc.refusals.length === 0) lc.accountForEdits(lock.file, lock.before, lock.after);
+      const locked = lc.finish(lock.file, lock.before, lock.after);
+      for (const r of locked.refusals) c.refuse(r.reason, r.package);
+      for (const ch of script.changes) {
+        if (!locked.changes.some((x) => x.package === ch.package && x.to === ch.to)) c.refuse(`${quote(ch.package)} is changed to ${quote(ch.to)} in the script but ${lock.file} does not show that version, so the edit is not taken as safe`, ch.package);
+      }
+      c.changes.push(...locked.changes);
+      return { changes: c.changes, refusals: c.refusals };
     }
     if (c.changes.length > 0 && c.refusals.length === 0) c.accountForEdits(file, before, after);
     return c.finish(file, before, after);

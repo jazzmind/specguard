@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { autoMergeDecision, type AutoMergeInput } from '../../src/core/auto-merge-policy.js';
 import { classifyJvmManifest, worstJvmBump } from '../../src/core/jvm-manifest-bump.js';
+import { lockFor } from '../helpers/jvm-lock.js';
 
 const LIMIT = 1_500;
 const lens = (r: ReturnType<typeof classifyJvmManifest>): number[] => r.refusals.flatMap((x) => [x.reason.length, x.package?.length ?? 0]);
@@ -52,7 +53,7 @@ describe('nested block comments are refused', () => {
   // [claims: capabilities/jvm-manifest-bumps#gradle-comments-ignored]
   it('a plain block comment is still ignored', () => {
     const g = (v: string): string => `/* note */\ndependencies {\n  implementation "g:a:${v}"\n}\n`;
-    expect(worstJvmBump([classifyJvmManifest('build.gradle', g('1.0.0'), g('1.0.1'))]).bump).toBe('patch');
+    expect(worstJvmBump([classifyJvmManifest('build.gradle', g('1.0.0'), g('1.0.1'), lockFor(g('1.0.0'), g('1.0.1')))]).bump).toBe('patch');
   });
 });
 
@@ -177,7 +178,7 @@ describe('slashy strings and changed-line allow-list', () => {
     ['gradle.lockfile', (v: string) => `g:a:${v}=compileClasspath\n`],
     ['pom.xml', (v: string) => `<project><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>${v}</version></dependency></dependencies></project>`],
   ])('a normal patch bump still passes in %s', (name, f) => {
-    expect(worstJvmBump([classifyJvmManifest(name, f('1.0.0'), f('1.0.1'))]).bump).toBe('patch');
+    expect(worstJvmBump([classifyJvmManifest(name, f('1.0.0'), f('1.0.1'), name.startsWith('build') ? lockFor(f('1.0.0'), f('1.0.1')) : [])]).bump).toBe('patch');
   });
 });
 
@@ -225,45 +226,79 @@ describe('variables and apply from are refused in Gradle scripts', () => {
     ['build.gradle', (v: string) => `dependencies {\n  implementation "g:a:${v}"\n}\n`],
     ['build.gradle.kts', (v: string) => `dependencies {\n  implementation("g:a:${v}")\n}\n`],
   ])('a literal patch bump still passes in %s', (name, f) => {
-    expect(worstJvmBump([classifyJvmManifest(name, f('1.0.0'), f('1.0.1'))]).bump).toBe('patch');
+    expect(worstJvmBump([classifyJvmManifest(name, f('1.0.0'), f('1.0.1'), name.startsWith('build') ? lockFor(f('1.0.0'), f('1.0.1')) : [])]).bump).toBe('patch');
   });
 });
 
-describe('code that changes what resolves is refused', () => {
-  const body = (extra: string) => (v: string): string => `dependencies {\n  implementation "g:a:${v}"\n}\n${extra}\n`;
-  const gradle: Array<[string, string]> = [
-    ['resolutionStrategy force', 'configurations { all { resolutionStrategy { force "g:a:2.0.0" } } }'],
-    ['eachDependency', "configurations.all { resolutionStrategy.eachDependency { if (requested.version == '1.0.1') useVersion '9.0.0' } }"],
-    ['dependencySubstitution', 'configurations { x { resolutionStrategy.dependencySubstitution { substitute module("g:a") using module("g:b:9.0.0") } } }'],
-    ['constraints', 'dependencies { constraints { implementation "g:a:2.0.0" } }'],
-    ['subprojects', 'subprojects { configurations.all { resolutionStrategy { force "g:a:2.0.0" } } }'],
-    ['allprojects', 'allprojects { }'],
-    ['configureEach', 'configurations.configureEach { }'],
-    ['enforcedPlatform', 'dependencies { implementation enforcedPlatform("g:bom:1.0") }'],
+describe('the lockfile decides what a Gradle script change means', () => {
+  const probes: Array<[string, string, (v: string) => string]> = [
+    ['dynamic force', 'build.gradle', (v) => `dependencies {\n  implementation "g:a:${v}"\n}\nconfigurations.each { it."resolutionStrategy"."force"("g" + ":a:9.0.0") }\n`],
+    ['add() with concatenation', 'build.gradle', (v) => `dependencies {\n  implementation "g:a:${v}"\n  add("runtimeOnly", "g" + ":a:9.0.0")\n}\n`],
+    ['map form, name first', 'build.gradle', (v) => `dependencies {\n  implementation "g:a:${v}"\n  runtimeOnly name: 'a', group: 'g', version: '9.0.0'\n}\n`],
+    ['withDependencies', 'build.gradle', (v) => `dependencies {\n  implementation "g:a:${v}"\n}\nconfigurations.all { withDependencies { it.add(project.dependencies.create("g:a:9.0.0")) } }\n`],
+    ['strictly on the next line', 'build.gradle.kts', (v) => `dependencies {\n  implementation("g:a:${v}") {\n    version { strictly(v9) }\n  }\n}\n`],
   ];
-  // [claims: capabilities/jvm-manifest-bumps#gradle-resolution-refused]
-  it.each(gradle)('%s is refused', (_n, extra) => {
-    const f = body(extra);
-    const r = classifyJvmManifest('build.gradle', f('1.0.0'), f('1.0.1'));
+  const honest = (name: string, f: (v: string) => string): ReturnType<typeof classifyJvmManifest> => {
+    // The build, not the script, shows 9.0.0 resolved.
+    const lock = (v: string): string => `g:a:${v}=compileClasspath\n`;
+    return classifyJvmManifest(name, f('1.0.0'), f('1.0.1'), [{ file: 'gradle.lockfile', before: lock('1.0.0'), after: lock('9.0.0') }]);
+  };
+  // [claims: capabilities/jvm-manifest-bumps#gradle-lockfile-decides]
+  it.each(probes)('%s with no lockfile is refused', (_n, name, f) => {
+    const r = classifyJvmManifest(name, f('1.0.0'), f('1.0.1'));
+    expect(worstJvmBump([r]).bump).toBe('unknown');
+    expect(r.refusals.map((x) => x.reason).join(' ')).toMatch(/compared only through its gradle\.lockfile/);
+  });
+  // [claims: capabilities/jvm-manifest-bumps#gradle-lockfile-decides]
+  it.each(probes)('%s with a lockfile that shows 9.0.0 is not a patch', (_n, name, f) => {
+    const r = honest(name, f);
     expect(worstJvmBump([r]).bump).toBe('unknown');
   });
-  // [claims: capabilities/jvm-manifest-bumps#gradle-resolution-refused]
-  it('the same words inside a string or a comment are not refused', () => {
-    const f = body('// force it\ndef s = "force subprojects"');
-    expect(worstJvmBump([classifyJvmManifest('build.gradle', f('1.0.0'), f('1.0.1'))]).bump).toBe('patch');
+  // [claims: capabilities/jvm-manifest-bumps#gradle-lockfile-decides]
+  it('a plain literal bump with its lockfile is a patch, and the kind comes from the lockfile', () => {
+    const f = (v: string): string => `dependencies {\n  implementation "g:a:${v}"\n}\n`;
+    const lock = (v: string): string => `g:a:${v}=compileClasspath\n`;
+    const r = classifyJvmManifest('build.gradle', f('1.0.0'), f('1.0.1'), [{ file: 'gradle.lockfile', before: lock('1.0.0'), after: lock('1.0.1') }]);
+    expect(r.changes).toEqual([{ package: 'g:a', from: '1.0.0', to: '1.0.1', bump: 'patch' }]);
+    // a module script finds the root lockfile
+    const m = classifyJvmManifest('app/build.gradle', f('1.0.0'), f('1.0.1'), [{ file: 'gradle.lockfile', before: lock('1.0.0'), after: lock('1.0.1') }]);
+    expect(worstJvmBump([m]).bump).toBe('patch');
+    // another module's lockfile does not count
+    const o = classifyJvmManifest('app/build.gradle', f('1.0.0'), f('1.0.1'), [{ file: 'other/gradle.lockfile', before: lock('1.0.0'), after: lock('1.0.1') }]);
+    expect(worstJvmBump([o]).bump).toBe('unknown');
   });
-  // [claims: capabilities/jvm-manifest-bumps#gradle-resolution-refused]
-  it.each([
-    ['build.gradle', 'a second declaration', '  runtimeOnly "g:a:2.0.0"\n'],
-    ['build.gradle', 'a map-form declaration', "  runtimeOnly group: 'g', name: 'a', version: '2.0.0'\n"],
-    ['build.gradle.kts', 'a second declaration', '  runtimeOnly("g:a:2.0.0")\n'],
-  ])('%s with %s is refused', (name, _n, line) => {
-    const kts = name.endsWith('.kts');
-    const f = (v: string): string => `dependencies {\n  implementation${kts ? `("g:a:${v}")` : ` "g:a:${v}"`}\n${line}}\n`;
-    expect(worstJvmBump([classifyJvmManifest(name, f('1.0.0'), f('1.0.1'))]).bump).toBe('unknown');
+  // [claims: capabilities/jvm-manifest-bumps#gradle-lockfile-decides]
+  it('a script bump whose lockfile shows a different version, or none, is refused', () => {
+    const f = (v: string): string => `dependencies {\n  implementation "g:a:${v}"\n}\n`;
+    const lock = (v: string): string => `g:a:${v}=compileClasspath\n`;
+    const diff = classifyJvmManifest('build.gradle', f('1.0.0'), f('1.0.1'), [{ file: 'gradle.lockfile', before: lock('1.0.0'), after: lock('1.0.2') }]);
+    expect(worstJvmBump([diff]).bump).toBe('unknown');
+    const unchanged = classifyJvmManifest('build.gradle', f('1.0.0'), f('1.0.1'), [{ file: 'gradle.lockfile', before: lock('1.0.0'), after: lock('1.0.0') }]);
+    expect(worstJvmBump([unchanged]).bump).toBe('unknown');
   });
-  // [claims: capabilities/jvm-manifest-bumps#gradle-resolution-refused]
-  it('a pom with a profile that sets the same property is refused, and one without still passes', () => {
+  // [claims: capabilities/jvm-manifest-bumps#gradle-lockfile-decides]
+  it.each(['dependencyLocking { lockMode = LockMode.LENIENT }', 'dependencyLocking.unlockAllConfigurations()', 'lockAllConfigurations()'])('a changed line that mentions locking is refused: %s', (line) => {
+    const f = (v: string): string => `dependencies {\n  implementation "g:a:${v}"\n}\n${v === '1.0.1' ? line : ''}\n`;
+    const lock = (v: string): string => `g:a:${v}=compileClasspath\n`;
+    const r = classifyJvmManifest('build.gradle', f('1.0.0'), f('1.0.1'), [{ file: 'gradle.lockfile', before: lock('1.0.0'), after: lock('1.0.1') }]);
+    expect(worstJvmBump([r]).bump).toBe('unknown');
+  });
+  // [claims: capabilities/jvm-manifest-bumps#gradle-lockfile-decides]
+  it('the gate gives the script and lockfile together a patch', () => {
+    const f = (v: string): string => `dependencies {\n  implementation "g:a:${v}"\n}\n`;
+    const lock = (v: string): string => `g:a:${v}=compileClasspath\n`;
+    const jvmManifests = [
+      { file: 'build.gradle', before: f('1.0.0'), after: f('1.0.1') },
+      { file: 'gradle.lockfile', before: lock('1.0.0'), after: lock('1.0.1') },
+    ];
+    expect(autoMergeDecision({ ...base, changedFiles: ['build.gradle', 'gradle.lockfile'], jvmManifests })).toEqual({ eligible: true, failed: [] });
+    expect(autoMergeDecision({ ...base, changedFiles: ['build.gradle'], jvmManifests: [jvmManifests[0]!] }).eligible).toBe(false);
+  });
+});
+
+describe('a pom with profiles is refused', () => {
+  // [claims: capabilities/jvm-manifest-bumps#gradle-lockfile-decides]
+  it('refuses a default-active profile that sets the same property, and passes one without profiles', () => {
     const pom = (v: string, profile: string): string => `<project><properties><v>${v}</v></properties><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>\${v}</version></dependency></dependencies>${profile}</project>`;
     const p = '<profiles><profile><id>x</id><activation><activeByDefault>true</activeByDefault></activation><properties><v>9.0.0</v></properties></profile></profiles>';
     expect(worstJvmBump([classifyJvmManifest('pom.xml', pom('1.0.0', p), pom('1.0.1', p))]).bump).toBe('unknown');

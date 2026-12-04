@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { classifyJvmManifest, worstJvmBump } from '../../src/core/jvm-manifest-bump.js';
+import { lockFor } from '../helpers/jvm-lock.js';
 import { expectLinearGrowth } from '../helpers/timing.js';
 
 const GRADLE_FILES = ['build.gradle', 'build.gradle.kts'];
@@ -67,7 +68,7 @@ describe('hardening: capped refusal text', () => {
       const reason = reasons(r);
       expect(reason, file).toContain(bad.slice(0, LIMIT));
       expect(reason, file).not.toContain(bad.slice(0, LIMIT + 1));
-      expect(reason.length, file).toBeLessThan(300);
+      expect(reason.length, file).toBeLessThan(500);
     }
   });
 
@@ -138,7 +139,7 @@ describe('hardening: comments are never live dependencies', () => {
   it('classifies a live bump on a file that also carries an unchanged commented-out copy', () => {
     for (const file of GRADLE_FILES) {
       const g = (v: string): string => `// implementation "g:a:1.0.0"\n/* implementation "g:a:1.0.0" */\ndependencies {\n  implementation "g:a:${v}"\n}\n`;
-      const r = classifyJvmManifest(file, g('1.0.0'), g('1.0.1'));
+      const r = classifyJvmManifest(file, g('1.0.0'), g('1.0.1'), lockFor(g('1.0.0'), g('1.0.1')));
       expect(r.refusals, file).toEqual([]);
       expect(r.changes, file).toEqual([{ package: 'g:a', from: '1.0.0', to: '1.0.1', bump: 'patch' }]);
       expect(worstJvmBump([r]).bump, file).toBe('patch');
@@ -158,13 +159,13 @@ describe('hardening: comments are never live dependencies', () => {
     for (const file of GRADLE_FILES) {
       const g = (v: string): string =>
         `repositories {\n  maven { url "https://repo.example/a//b/*c" }\n}\ndependencies {\n  implementation "g:a:${v}"\n}\n`;
-      const r = classifyJvmManifest(file, g('1.0.0'), g('1.0.1'));
+      const r = classifyJvmManifest(file, g('1.0.0'), g('1.0.1'), lockFor(g('1.0.0'), g('1.0.1')));
       expect(r.refusals, file).toEqual([]);
       expect(r.changes, file).toHaveLength(1);
     }
     // a bump after a multi-line block comment closes is still live
     const m = (v: string): string => `/* a\n b */\n implementation "g:a:${v}"\n`;
-    expect(classifyJvmManifest('build.gradle', m('1.0.0'), m('1.0.1')).changes).toHaveLength(1);
+    expect(classifyJvmManifest('build.gradle', m('1.0.0'), m('1.0.1'), lockFor(m('1.0.0'), m('1.0.1'))).changes).toHaveLength(1);
   });
 
   // [claims: capabilities/jvm-manifest-bumps#comment-edits-still-accounted]

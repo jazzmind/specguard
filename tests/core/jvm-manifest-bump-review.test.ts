@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { autoMergeDecision, type AutoMergeInput } from '../../src/core/auto-merge-policy.js';
 import { classifyJvmManifest, worstJvmBump } from '../../src/core/jvm-manifest-bump.js';
+import { lockFor } from '../helpers/jvm-lock.js';
 import { expectLinearGrowth, MAX_CEILING_MS } from '../helpers/timing.js';
 
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'jvm-manifest-bump');
@@ -59,7 +60,7 @@ describe('review round: edit accounting, package match and bounded expansion', (
   it('refuses a build.gradle and build.gradle.kts patch bump beside a repository URL edit with the same version text', () => {
     for (const file of ['build.gradle', 'build.gradle.kts']) {
       const g = (url: string, v: string): string => `repositories {\n  maven { url "${url}" }\n}\ndependencies {\n  implementation "g:a:${v}"\n}\n`;
-      expect(classifyJvmManifest(file, g('https://repo.example/x', '1.0.0'), g('https://repo.example/x', '1.0.1')).refusals, file).toEqual([]);
+      expect(classifyJvmManifest(file, g('https://repo.example/x', '1.0.0'), g('https://repo.example/x', '1.0.1'), lockFor(g('https://repo.example/x', '1.0.0'), g('https://repo.example/x', '1.0.1'))).refusals, file).toEqual([]);
       const r = classifyJvmManifest(file, g('https://repo.example/1.0.0', '1.0.0'), g('https://repo.example/1.0.1', '1.0.1'));
       expect(r.refusals.length, file).toBeGreaterThan(0);
       expect(worstJvmBump([r]).bump).toBe('unknown');
