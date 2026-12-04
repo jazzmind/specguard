@@ -228,6 +228,13 @@ export function autoMergeDecision(i: AutoMergeInput): AutoMergeDecision {
   if (i.changedFiles.length === 0) no('the change touches no files');
   if (outside.length > 0) no(`the change touches files other than manifests and lockfiles: ${outside.slice(0, 3).join(', ')}${outside.length > 3 ? ', ...' : ''}`);
 
+  // Two texts for one path would let the gate and the lockfile pairing read different files: refuse.
+  const seen = new Set<string>();
+  for (const m of i.jvmManifests ?? []) {
+    const key = path.posix.normalize(m.file.replace(/\\/g, '/'));
+    if (seen.has(key)) no(`${m.file}: manifest text was supplied more than once, so which text is meant is unclear`);
+    seen.add(key);
+  }
   const jvmResults: JvmResult[] = [];
   for (const f of i.changedFiles.filter(isJvmManifestFile)) {
     const t = (i.jvmManifests ?? []).find((m) => m.file === f);

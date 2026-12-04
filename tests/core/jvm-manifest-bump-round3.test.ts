@@ -326,3 +326,24 @@ describe('the gate trusts only manifests that are in changedFiles', () => {
     expect(d.failed.join(' ')).toMatch(/manifest text not supplied/);
   });
 });
+
+describe('the gate refuses duplicate manifest entries', () => {
+  const f = (v: string): string => `dependencies {\n  implementation "g:a:${v}"\n}\n`;
+  const lock = (v: string): string => `g:a:${v}=compileClasspath\n`;
+  const ok = [
+    { file: 'build.gradle', before: f('1.0.0'), after: f('1.0.1') },
+    { file: 'gradle.lockfile', before: lock('1.0.0'), after: lock('1.0.1') },
+  ];
+  const run = (extra: Array<{ file: string; before: string; after: string }>): ReturnType<typeof autoMergeDecision> => autoMergeDecision({ ...base, changedFiles: ['build.gradle', 'gradle.lockfile'], jvmManifests: [...ok, ...extra] });
+  // [claims: capabilities/jvm-manifest-bumps#gradle-lockfile-decides]
+  it('refuses an exact duplicate and spellings that normalise to one path', () => {
+    expect(run([])).toEqual({ eligible: true, failed: [] });
+    for (const file of ['gradle.lockfile', './gradle.lockfile', 'build.gradle']) {
+      const d = run([{ file, before: 'x', after: 'y' }]);
+      expect(d.eligible, file).toBe(false);
+      expect(d.failed.join(' '), file).toMatch(/supplied more than once/);
+    }
+    const win = autoMergeDecision({ ...base, changedFiles: ['app/build.gradle', 'app/gradle.lockfile'], jvmManifests: [{ ...ok[0]!, file: 'app/build.gradle' }, { ...ok[1]!, file: 'app/gradle.lockfile' }, { ...ok[1]!, file: 'app\\gradle.lockfile' }] });
+    expect(win.eligible).toBe(false);
+  });
+});
