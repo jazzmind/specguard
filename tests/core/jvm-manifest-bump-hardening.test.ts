@@ -157,13 +157,13 @@ describe('hardening: comments are never live dependencies', () => {
   it('does not treat // or /* inside a quoted string as a comment, and keeps line numbers', () => {
     for (const file of GRADLE_FILES) {
       const g = (v: string): string =>
-        `repositories {\n  maven { url "https://repo.example/a//b/*c" }\n}\ndependencies {\n  implementation "g:a:${v}" // pinned\n}\n`;
+        `repositories {\n  maven { url "https://repo.example/a//b/*c" }\n}\ndependencies {\n  implementation "g:a:${v}"\n}\n`;
       const r = classifyJvmManifest(file, g('1.0.0'), g('1.0.1'));
       expect(r.refusals, file).toEqual([]);
       expect(r.changes, file).toHaveLength(1);
     }
     // a bump after a multi-line block comment closes is still live
-    const m = (v: string): string => `/* a\n b */ implementation "g:a:${v}"\n`;
+    const m = (v: string): string => `/* a\n b */\n implementation "g:a:${v}"\n`;
     expect(classifyJvmManifest('build.gradle', m('1.0.0'), m('1.0.1')).changes).toHaveLength(1);
   });
 
@@ -172,7 +172,7 @@ describe('hardening: comments are never live dependencies', () => {
     for (const file of GRADLE_FILES) {
       const g = (live: string, commented: string): string => `// implementation "g:a:${commented}"\ndependencies {\n  implementation "g:a:${live}"\n}\n`;
       const r = classifyJvmManifest(file, g('1.0.0', '0.9.0'), g('1.0.1', '0.9.1'));
-      expect(reasons(r), file).toMatch(/not a recognised version bump|besides version changes/);
+      expect(reasons(r), file).toMatch(/not a recognised version bump|besides version changes|not a bare dependency/);
       expect(worstJvmBump([r]).bump, file).toBe('unknown');
     }
   });

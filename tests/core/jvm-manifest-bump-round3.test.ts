@@ -155,3 +155,34 @@ describe('a string template spanning lines is refused', () => {
     expect(full).toBeLessThan(Math.max(small, 20) * 40);
   });
 });
+
+describe('slashy strings and changed-line allow-list', () => {
+  const mk = (line: (v: string) => string) => (v: string): string => `dependencies {\n  implementation("g:a:1.0.0")\n}\n${line(v)}\n`;
+  const cases: Array<[string, (v: string) => string]> = [
+    ['slashy', (v) => `def r = /"/ // implementation("g:a:${v}")`],
+    ['dollar slashy', (v) => `def r = $/ " /$ // implementation("g:a:${v}")`],
+    ['slashy then block comment', (v) => `def r = /"/ /* implementation("g:a:${v}") */`],
+  ];
+  // [claims: capabilities/jvm-manifest-bumps#gradle-comments-ignored]
+  it.each(cases)('%s is refused', (_n, line) => {
+    const f = mk(line);
+    const r = classifyJvmManifest('build.gradle', f('1.0.0'), f('1.0.1'));
+    expect(worstJvmBump([r]).bump).toBe('unknown');
+  });
+  // [claims: capabilities/jvm-manifest-bumps#changed-lines-bare]
+  it('a changed line with a trailing comment is refused', () => {
+    const f = (v: string): string => `dependencies {\n  implementation "g:a:${v}" // pinned\n}\n`;
+    const r = classifyJvmManifest('build.gradle', f('1.0.0'), f('1.0.1'));
+    expect(worstJvmBump([r]).bump).toBe('unknown');
+  });
+  // [claims: capabilities/jvm-manifest-bumps#changed-lines-bare]
+  it.each([
+    ['build.gradle', (v: string) => `dependencies {\n  implementation "g:a:${v}"\n}\n`],
+    ['build.gradle', (v: string) => `ext { gv = '${v}' }\ndependencies {\n  implementation "g:a:$gv"\n}\n`],
+    ['build.gradle.kts', (v: string) => `dependencies {\n  implementation("g:a:${v}")\n}\n`],
+    ['gradle.lockfile', (v: string) => `g:a:${v}=compileClasspath\n`],
+    ['pom.xml', (v: string) => `<project><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>${v}</version></dependency></dependencies></project>`],
+  ])('a normal patch bump still passes in %s', (name, f) => {
+    expect(worstJvmBump([classifyJvmManifest(name, f('1.0.0'), f('1.0.1'))]).bump).toBe('patch');
+  });
+});

@@ -121,6 +121,11 @@ const MAX_GRADLE_LINE = 4_000;
 /** A `${property}` version may expand to at most this many characters; real versions are a few. */
 const MAX_EXPANDED = 1_000;
 
+/** A changed Gradle line must be exactly a dependency declaration: configuration, a coordinate string or map entries, an optional `{`. */
+const GRADLE_DECL = /^\s*[\w.]+\s*\(?\s*(?:(['"])[\w.-]+:[\w.-]+:[^'"\n]*\1|(?:\w+\s*[:=]\s*(['"])[^'"\n]*\2\s*,?\s*)+)\s*\)?\s*\{?\s*$/;
+/** Or exactly a version assignment, such as `ext.v = '1'`, `val v = "1"`, `v = '1'` or `ext { v = '1' }`. */
+const GRADLE_ASSIGN = /^\s*(?:ext\s*\{\s*)?(?:(?:ext\.|val |var |def )?\w+|extra\s*\[\s*(['"])\w+\1\s*\])\s*=\s*(['"])[^'"\n]*\2\s*\}?\s*$/;
+
 class Collector {
   readonly changes: JvmChange[] = [];
   readonly refusals: JvmRefusal[] = [];
@@ -182,8 +187,13 @@ class Collector {
     const [x, y] = [before.split('\n'), after.split('\n')];
     if (x.length !== y.length) return this.refuse(`${file} gained or lost lines besides version changes, so the edit is not taken as safe`);
     const open = new Set(this.edits.keys());
+    const gradle = /build\.gradle(\.kts)?$/.test(file);
     for (let i = 0; i < x.length; i += 1) {
       if (x[i] === y[i]) continue;
+      // However the scanner reads a changed line, it must be nothing but a bare declaration: a trailing comment or any other syntax is refused.
+      if (gradle && !(GRADLE_DECL.test(x[i]!) || GRADLE_ASSIGN.test(x[i]!)) || gradle && !(GRADLE_DECL.test(y[i]!) || GRADLE_ASSIGN.test(y[i]!))) {
+        return this.refuse(`line ${i + 1} of ${file} changed but is not a bare dependency declaration or version assignment, so the edit is not taken as safe`);
+      }
       if (file.endsWith('gradle.lockfile') && [x[i]!, y[i]!].every((l) => /^\s*(#|empty=)/.test(l))) continue; // the spec ignores these lines
       const key =[...open].find((k) => this.edits.get(k)!(x[i]!, y[i]!));
       if (key === undefined) return this.refuse(`line ${i + 1} of ${file} changed in a way that is not a recognised version bump, so the edit is not taken as safe`);
@@ -462,7 +472,11 @@ function blankComments(src: string, kotlin: boolean): { text: string; nested: bo
         } else j += 1;
       }
       blank(depth > 0 ? src.length : j);
-    } else i += 1;
+    } else {
+      // A `/` outside every string and comment is a slashy string (`/"/`, `$/ .. /$`) or a division; either can hide a comment opener.
+      if (ch === '/') nested = true;
+      i += 1;
+    }
   }
   return { text: out + src.slice(at), nested };
 }
@@ -500,7 +514,7 @@ function readGradle(raw: string, kotlin: boolean): Gradle {
 function classifyGradle(before: string, after: string, c: Collector, kotlin: boolean): void {
   const a = readGradle(before, kotlin);
   const b = readGradle(after, kotlin);
-  if (a.nestedComment || b.nestedComment) return c.refuse('the file has a nested block comment, a triple-quoted string, or a string template that holds a quote or spans lines, which Groovy and Kotlin read differently, so the parser does not guess what is commented out');
+  if (a.nestedComment || b.nestedComment) return c.refuse('the file has a nested block comment, a triple-quoted string, a string template that holds a quote or spans lines, or a slash outside any string or comment, which Groovy and Kotlin read differently, so the parser does not guess what is commented out');
 
   const resolver = (g: Gradle, pkg: string, touched: string[] = []) => (value: string): string | undefined => {
     let bad = false;
