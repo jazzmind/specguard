@@ -571,10 +571,10 @@ const dirName = (file: string): string => {
   return f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : '';
 };
 
-/** The changed gradle.lockfile in the script's own directory, or else at the root. */
+/** The changed gradle.lockfile in the script's own directory; a parent or root lockfile never stands in for it. */
 function findLockfile(file: string, others: JvmFileText[]): JvmFileText | undefined {
   const changed = others.filter((o) => baseName(o.file) === 'gradle.lockfile' && o.before !== o.after);
-  return changed.find((o) => dirName(o.file) === dirName(file)) ?? changed.find((o) => dirName(o.file) === '');
+  return changed.find((o) => dirName(o.file) === dirName(file));
 }
 
 /**
@@ -610,7 +610,7 @@ export function classifyJvmManifest(file: string, before: string, after: string,
       for (const r of script.refusals) c.refuse(r.reason, r.package);
       const lock = findLockfile(file, others);
       if (!lock) {
-        c.refuse('a Gradle script change is compared only through its gradle.lockfile, and no gradle.lockfile changed alongside it in this diff');
+        c.refuse(`a Gradle script change is compared only through its gradle.lockfile, and no gradle.lockfile changed beside ${quote(file)}`);
         return { changes: c.changes, refusals: c.refusals };
       }
       if (lock.before.length > MAX_TEXT || lock.after.length > MAX_TEXT) {

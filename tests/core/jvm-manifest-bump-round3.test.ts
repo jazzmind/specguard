@@ -260,9 +260,12 @@ describe('the lockfile decides what a Gradle script change means', () => {
     const lock = (v: string): string => `g:a:${v}=compileClasspath\n`;
     const r = classifyJvmManifest('build.gradle', f('1.0.0'), f('1.0.1'), [{ file: 'gradle.lockfile', before: lock('1.0.0'), after: lock('1.0.1') }]);
     expect(r.changes).toEqual([{ package: 'g:a', from: '1.0.0', to: '1.0.1', bump: 'patch' }]);
-    // a module script finds the root lockfile
-    const m = classifyJvmManifest('app/build.gradle', f('1.0.0'), f('1.0.1'), [{ file: 'gradle.lockfile', before: lock('1.0.0'), after: lock('1.0.1') }]);
-    expect(worstJvmBump([m]).bump).toBe('patch');
+    // a module script is judged only by its own lockfile, never the root one
+    const m = classifyJvmManifest('sub/build.gradle', f('1.0.0'), f('1.0.1'), [{ file: 'gradle.lockfile', before: lock('1.0.0'), after: lock('1.0.1') }]);
+    expect(worstJvmBump([m]).bump).toBe('unknown');
+    expect(m.refusals.map((x) => x.reason).join(' ')).toMatch(/no gradle\.lockfile changed beside sub\/build\.gradle/);
+    const own = classifyJvmManifest('sub/build.gradle', f('1.0.0'), f('1.0.1'), [{ file: 'sub/gradle.lockfile', before: lock('1.0.0'), after: lock('1.0.1') }]);
+    expect(worstJvmBump([own]).bump).toBe('patch');
     // another module's lockfile does not count
     const o = classifyJvmManifest('app/build.gradle', f('1.0.0'), f('1.0.1'), [{ file: 'other/gradle.lockfile', before: lock('1.0.0'), after: lock('1.0.1') }]);
     expect(worstJvmBump([o]).bump).toBe('unknown');
@@ -303,5 +306,23 @@ describe('a pom with profiles is refused', () => {
     const p = '<profiles><profile><id>x</id><activation><activeByDefault>true</activeByDefault></activation><properties><v>9.0.0</v></properties></profile></profiles>';
     expect(worstJvmBump([classifyJvmManifest('pom.xml', pom('1.0.0', p), pom('1.0.1', p))]).bump).toBe('unknown');
     expect(worstJvmBump([classifyJvmManifest('pom.xml', pom('1.0.0', ''), pom('1.0.1', ''))]).bump).toBe('patch');
+  });
+});
+
+describe('the gate trusts only manifests that are in changedFiles', () => {
+  const f = (v: string): string => `dependencies {\n  implementation "g:a:${v}"\n}\n`;
+  const lock = (v: string): string => `g:a:${v}=compileClasspath\n`;
+  const script = { file: 'build.gradle', before: f('1.0.0'), after: f('1.0.1') };
+  const lockfile = { file: 'gradle.lockfile', before: lock('1.0.0'), after: lock('1.0.1') };
+  // [claims: capabilities/jvm-manifest-bumps#gradle-lockfile-decides]
+  it('a lockfile text that is not in changedFiles does not decide', () => {
+    expect(autoMergeDecision({ ...base, changedFiles: ['build.gradle'], jvmManifests: [script, lockfile] }).eligible).toBe(false);
+    expect(autoMergeDecision({ ...base, changedFiles: ['build.gradle', 'gradle.lockfile'], jvmManifests: [script, lockfile] })).toEqual({ eligible: true, failed: [] });
+  });
+  // [claims: capabilities/jvm-manifest-bumps#gradle-lockfile-decides]
+  it('a changed manifest whose text is not supplied is refused', () => {
+    const d = autoMergeDecision({ ...base, changedFiles: ['build.gradle', 'gradle.lockfile'], jvmManifests: [script] });
+    expect(d.eligible).toBe(false);
+    expect(d.failed.join(' ')).toMatch(/manifest text not supplied/);
   });
 });

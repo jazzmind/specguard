@@ -231,7 +231,7 @@ export function autoMergeDecision(i: AutoMergeInput): AutoMergeDecision {
   const jvmResults: JvmResult[] = [];
   for (const f of i.changedFiles.filter(isJvmManifestFile)) {
     const t = (i.jvmManifests ?? []).find((m) => m.file === f);
-    if (t) jvmResults.push(classifyJvmManifest(f, t.before, t.after, i.jvmManifests ?? []));
+    if (t) jvmResults.push(classifyJvmManifest(f, t.before, t.after, (i.jvmManifests ?? []).filter((m) => i.changedFiles.includes(m.file))));
     else no(`${f}: manifest text not supplied, so its version change cannot be read`);
   }
   const jvm = jvmResults.length > 0 ? worstJvmBump(jvmResults) : undefined;
