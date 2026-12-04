@@ -300,9 +300,6 @@ export function noteDigest(serialized: string): string {
   return createHash('sha256').update(serialized, 'utf8').digest('hex');
 }
 
-/** The origin a note's header gives its rows that carry none of their own. */
-const headerOrigin = (note: ProofNote): 'local' | 'ci' => (note.ci.event === 'local' ? 'local' : 'ci');
-
 /** A row can never rank above its note's header: under a `local` header every row is local, whatever it says of itself. */
 const rowOriginIn = (row: NoteRow, note: ProofNote): 'local' | 'ci' => (note.ci.event === 'local' ? 'local' : (row.origin ?? 'ci'));
 
