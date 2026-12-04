@@ -113,11 +113,6 @@ describe('string templates and triple quotes cannot hide a comment', () => {
     const t = (v: string): string => `def s = """x"""\ndependencies {\n  implementation "g:a:${v}"\n}\n`;
     expect(worstJvmBump([classifyJvmManifest('build.gradle', t('1.0.0'), t('1.0.1'))]).bump).toBe('unknown');
   });
-  // [claims: capabilities/jvm-manifest-bumps#gradle-comments-ignored]
-  it('a plain "${version}" template still works', () => {
-    const t = (v: string): string => `def version = "${v}"\ndependencies {\n  implementation "g:a:\${version}"\n}\n`;
-    expect(worstJvmBump([classifyJvmManifest('build.gradle', t('1.0.0'), t('1.0.1'))]).bump).toBe('patch');
-  });
 });
 
 describe('the gate caps long package names', () => {
@@ -178,7 +173,6 @@ describe('slashy strings and changed-line allow-list', () => {
   // [claims: capabilities/jvm-manifest-bumps#changed-lines-bare]
   it.each([
     ['build.gradle', (v: string) => `dependencies {\n  implementation "g:a:${v}"\n}\n`],
-    ['build.gradle', (v: string) => `ext { gv = '${v}' }\ndependencies {\n  implementation "g:a:$gv"\n}\n`],
     ['build.gradle.kts', (v: string) => `dependencies {\n  implementation("g:a:${v}")\n}\n`],
     ['gradle.lockfile', (v: string) => `g:a:${v}=compileClasspath\n`],
     ['pom.xml', (v: string) => `<project><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>${v}</version></dependency></dependencies></project>`],
@@ -187,31 +181,50 @@ describe('slashy strings and changed-line allow-list', () => {
   });
 });
 
-describe('version variables are trusted only when plain and top-level', () => {
-  const shadow = (v: string): string => `val v: String by project\ndependencies {\n  implementation("g:a:$v")\n}\ntasks.register("x") {\n  val v = "${v}"\n}\n`;
-  // [claims: capabilities/jvm-manifest-bumps#variables-top-level-only]
-  it('a shadowing or delegated variable is refused', () => {
-    expect(worstJvmBump([classifyJvmManifest('build.gradle.kts', shadow('1.0.0'), shadow('1.0.1'))]).bump).toBe('unknown');
-  });
-  // [claims: capabilities/jvm-manifest-bumps#variables-top-level-only]
-  it('a delegated variable alone and an indented one are refused', () => {
-    const d = (v: string): string => `val v by extra("${v}")\ndependencies {\n  implementation("g:a:$v")\n}\n`;
-    expect(worstJvmBump([classifyJvmManifest('build.gradle.kts', d('1.0.0'), d('1.0.1'))]).bump).toBe('unknown');
-    const i = (v: string): string => `dependencies {\n  implementation("g:a:$v")\n}\nif (true) {\n  val v = "${v}"\n}\n`;
-    expect(worstJvmBump([classifyJvmManifest('build.gradle.kts', i('1.0.0'), i('1.0.1'))]).bump).toBe('unknown');
-  });
-  // [claims: capabilities/jvm-manifest-bumps#variables-top-level-only]
-  it.each([
-    ['build.gradle.kts', (v: string) => `val v = "${v}"\ndependencies {\n  implementation("g:a:$v")\n}\n`],
-    ['build.gradle', (v: string) => `ext { v = '${v}' }\ndependencies {\n  implementation "g:a:$v"\n}\n`],
-    ['build.gradle', (v: string) => `ext.v = '${v}'\ndependencies {\n  implementation "g:a:\${v}"\n}\n`],
-  ])('plain top-level definitions still work in %s', (name, f) => {
-    expect(worstJvmBump([classifyJvmManifest(name, f('1.0.0'), f('1.0.1'))]).bump).toBe('patch');
-  });
+describe('a backslash before a newline in a string', () => {
   // [claims: capabilities/jvm-manifest-bumps#gradle-comments-ignored]
   it.each(['build.gradle', 'build.gradle.kts'])('a backslash before a newline inside a string is refused in %s', (name) => {
     const f = (v: string): string => `def s = 'x \\\nimplementation 'g:a:${v}'\n`;
     const r = classifyJvmManifest(name, f('1.0.0'), f('1.0.1'));
     expect(worstJvmBump([r]).bump).toBe('unknown');
+  });
+});
+
+describe('variables and apply from are refused in Gradle scripts', () => {
+  const forms: Array<[string, string, (v: string) => string]> = [
+    ['build.gradle', 'ext.set', (v) => `ext.set('v', '${v}')\ndependencies {\n  implementation "g:a:$v"\n}\n`],
+    ['build.gradle', "ext['v']", (v) => `ext['v'] = '${v}'\ndependencies {\n  implementation "g:a:$v"\n}\n`],
+    ['build.gradle', 'project.ext.set', (v) => `project.ext.set('v', '${v}')\ndependencies {\n  implementation "g:a:\${v}"\n}\n`],
+    ['build.gradle', 'setProperty', (v) => `setProperty('v', '${v}')\ndependencies {\n  implementation "g:a:$v"\n}\n`],
+    ['build.gradle.kts', 'extra.set', (v) => `extra.set("v", "${v}")\ndependencies {\n  implementation("g:a:$v")\n}\n`],
+    ['build.gradle.kts', 'val', (v) => `val v = "${v}"\ndependencies {\n  implementation("g:a:$v")\n}\n`],
+    ['build.gradle', 'ext block', (v) => `ext { v = '${v}' }\ndependencies {\n  implementation "g:a:\${v}"\n}\n`],
+  ];
+  // [claims: capabilities/jvm-manifest-bumps#gradle-literals-only]
+  it.each(forms)('%s (%s) is refused', (name, _form, f) => {
+    const r = classifyJvmManifest(name, f('1.0.0'), f('1.0.1'));
+    expect(r.changes).toEqual([]);
+    expect(worstJvmBump([r]).bump).toBe('unknown');
+  });
+  // [claims: capabilities/jvm-manifest-bumps#gradle-literals-only]
+  it.each([
+    ['build.gradle', (v: string) => `apply from: 'versions.gradle'\ndependencies {\n  implementation "g:a:${v}"\n}\n`],
+    ['build.gradle.kts', (v: string) => `apply(from = "versions.gradle.kts")\ndependencies {\n  implementation("g:a:${v}")\n}\n`],
+  ])('apply from is refused in %s even for a literal bump', (name, f) => {
+    const r = classifyJvmManifest(name, f('1.0.0'), f('1.0.1'));
+    expect(r.refusals[0]!.reason).toMatch(/apply from/);
+    expect(worstJvmBump([r]).bump).toBe('unknown');
+  });
+  // [claims: capabilities/jvm-manifest-bumps#gradle-literals-only]
+  it('a platform that uses a variable is refused', () => {
+    const f = (v: string): string => `dependencies {\n  implementation platform("g:bom:$v")\n  implementation "g:a:${v}"\n}\n`;
+    expect(worstJvmBump([classifyJvmManifest('build.gradle', f('1.0.0'), f('1.0.1'))]).bump).toBe('unknown');
+  });
+  // [claims: capabilities/jvm-manifest-bumps#gradle-literals-only]
+  it.each([
+    ['build.gradle', (v: string) => `dependencies {\n  implementation "g:a:${v}"\n}\n`],
+    ['build.gradle.kts', (v: string) => `dependencies {\n  implementation("g:a:${v}")\n}\n`],
+  ])('a literal patch bump still passes in %s', (name, f) => {
+    expect(worstJvmBump([classifyJvmManifest(name, f('1.0.0'), f('1.0.1'))]).bump).toBe('patch');
   });
 });

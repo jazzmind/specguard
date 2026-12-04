@@ -88,7 +88,6 @@ type Anchor =
   | { kind: 'pom-literal' }
   | { kind: 'pom-property'; names: string[] }
   | { kind: 'gradle-coord' }
-  | { kind: 'gradle-var'; names: string[] }
   | { kind: 'lock' };
 
 /** The one changed line a change accounts for, as a test over the old and new line. */
@@ -105,8 +104,6 @@ function lineTest(pkg: string, from: string, to: string, a: Anchor): (o: string,
       return (o, n) => a.names.some((name) => new RegExp(`<${escapeRe(name)}>\\s*${escapeRe(from)}\\s*</${escapeRe(name)}>`).test(o)) && explains(o, n, from, to);
     case 'gradle-coord':
       return (o, n) => explains(o, n, `${pkg}:${from}`, `${pkg}:${to}`);
-    case 'gradle-var':
-      return (o, n) => a.names.some((name) => new RegExp(`\\b${escapeRe(name)}\\b['"\\]\\s]*=\\s*['"]`).test(o)) && explains(o, n, from, to);
     case 'lock':
       return (o, n) => {
         const [x, y] = [o.trim(), n.trim()];
@@ -123,8 +120,6 @@ const MAX_EXPANDED = 1_000;
 
 /** A changed Gradle line must be exactly a dependency declaration: configuration, a coordinate string or map entries, an optional `{`. */
 const GRADLE_DECL = /^\s*[\w.]+\s*\(?\s*(?:(['"])[\w.-]+:[\w.-]+:[^'"\n]*\1|(?:\w+\s*[:=]\s*(['"])[^'"\n]*\2\s*,?\s*)+)\s*\)?\s*\{?\s*$/;
-/** Or exactly a version assignment, such as `ext.v = '1'`, `val v = "1"`, `v = '1'` or `ext { v = '1' }`. */
-const GRADLE_ASSIGN = /^\s*(?:ext\s*\{\s*)?(?:(?:ext\.|val |var |def )?\w+|extra\s*\[\s*(['"])\w+\1\s*\])\s*=\s*(['"])[^'"\n]*\2\s*\}?\s*$/;
 
 class Collector {
   readonly changes: JvmChange[] = [];
@@ -161,7 +156,7 @@ class Collector {
     else {
       this.changes.push({ package: pkg, from, to, bump: c.bump });
       if (anchor) {
-        const shared = anchor.kind === 'pom-property' || anchor.kind === 'gradle-var';
+        const shared = anchor.kind === 'pom-property';
         const key = shared ? `${anchor.kind}|${anchor.names.join(',')}|${from}|${to}` : `${anchor.kind}|${this.edits.size}`;
         this.edits.set(key, lineTest(pkg, from, to, anchor));
       }
@@ -191,8 +186,8 @@ class Collector {
     for (let i = 0; i < x.length; i += 1) {
       if (x[i] === y[i]) continue;
       // However the scanner reads a changed line, it must be nothing but a bare declaration: a trailing comment or any other syntax is refused.
-      if (gradle && !(GRADLE_DECL.test(x[i]!) || GRADLE_ASSIGN.test(x[i]!)) || gradle && !(GRADLE_DECL.test(y[i]!) || GRADLE_ASSIGN.test(y[i]!))) {
-        return this.refuse(`line ${i + 1} of ${file} changed but is not a bare dependency declaration or version assignment, so the edit is not taken as safe`);
+      if (gradle && !(GRADLE_DECL.test(x[i]!) && GRADLE_DECL.test(y[i]!))) {
+        return this.refuse(`line ${i + 1} of ${file} changed but is not a bare dependency declaration, so the edit is not taken as safe`);
       }
       if (file.endsWith('gradle.lockfile') && [x[i]!, y[i]!].every((l) => /^\s*(#|empty=)/.test(l))) continue; // the spec ignores these lines
       const key =[...open].find((k) => this.edits.get(k)!(x[i]!, y[i]!));
@@ -400,25 +395,20 @@ function classifyPom(before: string, after: string, c: Collector, file: string):
 // ---------------------------------------------------------------------------------------------------------------
 // build.gradle and build.gradle.kts
 
-const DEP = /(['"])([\w.-]+):([\w.-]+):((?:[^'":@\s$]|\$\{[^}'"\n]*\}|\$(?!\{))+)((?:[:@][^'"\s]*)?)\1/g;
+const DEP = /(['"])([\w.-]+):([\w.-]+):([^'":@\s$]+)((?:[:@][^'"\s$]*)?)\1/g;
 const DEP_WHOLE = new RegExp(`^(?:${DEP.source})$`);
 const COORD = /(['"])([\w.-]+):([\w.-]+):([^'"\n]*)\1/g;
 const PLATFORM = /\b(enforcedPlatform|platform)\s*\(\s*(['"])([^'"]*)\2\s*\)/g;
 const CONSTRAINT = /\b(strictly|require|prefer)\s*(?:\(\s*)?(['"])([^'"\n]*)\2|\brejectAll\s*\(/g;
-const ASSIGN = /\b(\w+)\s*=\s*(['"])([^'"\n]*)\2|\bextra\s*\[\s*(['"])(\w+)\4\s*\]\s*=\s*(['"])([^'"\n]*)\6/g;
-
-/** A version variable is only trusted when it is defined once, at the top level of the file, and not delegated. */
-const TOP_LEVEL_ASSIGN = /^(?:ext\s*\{\s*)?(?:(?:ext\.|val |var |def )?\w+|extra\s*\[\s*(['"])\w+\1\s*\])\s*=\s*(['"])[^'"\n]*\2\s*\}?\s*$/;
-const DELEGATED = /^[ \t]*(?:val|var)\s+(\w+)(?:\s*:\s*[\w.<>?]+)?\s+by\b/gm;
+/** A script that pulls in another file can define or change anything. */
+const APPLY_FROM = /\bapply\s*\(?\s*from\b/;
 
 interface Gradle {
-  /** Per variable name: how many times it is defined, and whether any definition is not a plain top-level one. */
-  varInfo: Map<string, { n: number; unsafe: boolean }>;
-  /** A `/*` was found inside a block comment. */
+  /** The text uses syntax the parser reads differently from Groovy or Kotlin (see blankComments). */
   nestedComment: boolean;
-  vars: Map<string, Set<string>>;
+  applyFrom: boolean;
   deps: Map<string, Entry>;
-  platforms: Map<string, string>;
+  platforms: Set<string>;
   constraints: string[];
   /** Quoted `group:artifact:` strings whose version the DEP pattern cannot read. */
   unreadable: string[];
@@ -490,28 +480,12 @@ function blankComments(src: string, kotlin: boolean): { text: string; nested: bo
 
 function readGradle(raw: string, kotlin: boolean): Gradle {
   const { text: src, nested } = blankComments(raw, kotlin);
-  const g: Gradle = { varInfo: new Map(), nestedComment: nested, vars: new Map(), deps: new Map(), platforms: new Map(), constraints: [], unreadable: [] };
-  for (const m of src.matchAll(ASSIGN)) {
-    const name = m[1] ?? m[5];
-    const value = m[3] ?? m[7];
-    if (name === undefined || value === undefined) continue;
-    (g.vars.get(name) ?? g.vars.set(name, new Set()).get(name)!).add(value);
-    const from = src.lastIndexOf('\n', (m.index ?? 0) - 1) + 1;
-    const nl = src.indexOf('\n', m.index ?? 0);
-    const info = g.varInfo.get(name) ?? g.varInfo.set(name, { n: 0, unsafe: false }).get(name)!;
-    info.n += 1;
-    if (!TOP_LEVEL_ASSIGN.test(src.slice(from, nl === -1 ? src.length : nl))) info.unsafe = true;
-  }
-  for (const m of src.matchAll(DELEGATED)) {
-    const info = g.varInfo.get(m[1]!) ?? g.varInfo.set(m[1]!, { n: 0, unsafe: false }).get(m[1]!)!;
-    info.n += 1;
-    info.unsafe = true;
-  }
+  const g: Gradle = { nestedComment: nested, applyFrom: APPLY_FROM.test(src), deps: new Map(), platforms: new Set(), constraints: [], unreadable: [] };
   // Blank every platform() call in one pass over the match offsets, so many calls stay linear.
   let rest = '';
   let at = 0;
   for (const m of src.matchAll(PLATFORM)) {
-    g.platforms.set(`${m[1]}(${m[3]})`, `${m[1]}(${m[3]})`);
+    g.platforms.add(`${m[1]}(${m[3]})`);
     rest += src.slice(at, m.index) + ' '.repeat(m[0].length);
     at = m.index + m[0].length;
   }
@@ -528,74 +502,32 @@ function readGradle(raw: string, kotlin: boolean): Gradle {
   return g;
 }
 
+/** Only a version written as a literal in the coordinate itself is compared; variables and other files are refused. */
 function classifyGradle(before: string, after: string, c: Collector, kotlin: boolean): void {
   const a = readGradle(before, kotlin);
   const b = readGradle(after, kotlin);
   if (a.nestedComment || b.nestedComment) return c.refuse('the file has a nested block comment, a triple-quoted string, a string template that holds a quote or spans lines, or a slash outside any string or comment, which Groovy and Kotlin read differently, so the parser does not guess what is commented out');
-
-  const resolver = (g: Gradle, pkg: string, touched: string[] = []) => (value: string): string | undefined => {
-    let bad = false;
-    const out = value.replace(/\$\{([^}\n]+)\}|\$(\w+)/g, (whole, braced: string | undefined, bare: string | undefined) => {
-      const name = (braced ?? bare)!;
-      touched.push(name);
-      const info = g.varInfo.get(name);
-      if (info && (info.n > 1 || info.unsafe)) {
-        c.refuse(`the version variable ${quote(name)} is defined more than once, delegated, or defined inside a block, so the parser cannot tell which definition a dependency reads`, pkg || undefined);
-        bad = true;
-        return whole;
-      }
-      const values = g.vars.get(name);
-      if (!values) {
-        c.refuse(`the version variable ${quote(name)} is not defined in this file (it may live in gradle.properties or a version catalog)`, pkg || undefined);
-        bad = true;
-        return whole;
-      }
-      if (values.size > 1) {
-        c.refuse(`the version variable ${quote(name)} is defined more than once with different values`, pkg || undefined);
-        bad = true;
-        return whole;
-      }
-      return [...values][0]!;
-    });
-    return bad ? undefined : out;
-  };
+  if (a.applyFrom || b.applyFrom) return c.refuse('the script applies another file (apply from), which can define or change any version, so the parser does not read it');
 
   // A dynamic version or a constraint block is refused whether or not it changed.
   for (const k of new Set([...a.constraints, ...b.constraints])) c.refuse(`it uses a ${k} version constraint, which the parser does not read`);
 
   for (const v of new Set([...a.unreadable, ...b.unreadable])) {
-    c.refuse(isRange(v.trim()) || /[[(]/.test(v) ? `it uses the version range or dynamic version ${quote(v)}` : `a dependency version the parser cannot read: ${quote(v)}`);
+    if (v.includes('$')) c.refuse(`a version from a variable is not compared (${quote(v)}); only a literal version in the coordinate is read`);
+    else c.refuse(isRange(v.trim()) || /[[(]/.test(v) ? `it uses the version range or dynamic version ${quote(v)}` : `a dependency version the parser cannot read: ${quote(v)}`);
   }
 
-  const platformText = (g: Gradle, key: string): string => {
-    const m = /^(\w+)\((.*)\)$/.exec(key)!;
-    return `${m[1]}(${resolver(g, '')(m[2]!) ?? m[2]})`;
-  };
-  for (const key of new Set([...a.platforms.keys(), ...b.platforms.keys()])) {
-    const [x, y] = [a.platforms.has(key) ? platformText(a, key) : undefined, b.platforms.has(key) ? platformText(b, key) : undefined];
-    if (x === y) continue;
-    c.refuse(`${key.split('(')[0]} import ${quote(key.slice(key.indexOf('(') + 1, -1))} changed; the parser does not guess what versions a platform changes`);
+  for (const key of new Set([...a.platforms, ...b.platforms])) {
+    if (a.platforms.has(key) && b.platforms.has(key) && !key.includes('$')) continue;
+    c.refuse(`${key.split('(')[0]} import ${quote(key.slice(key.indexOf('(') + 1, -1))} ${key.includes('$') ? 'uses a variable' : 'changed'}; the parser does not guess what versions a platform changes`);
   }
 
-  type Side = Entry & { resolved?: string; touched: string[] };
-  const side = (g: Gradle): Map<string, Side> => {
-    const out = new Map<string, Side>();
-    for (const [key, e] of g.deps) {
-      const touched: string[] = [];
-      out.set(key, { ...e, resolved: resolver(g, e.pkg, touched)(e.version ?? ''), touched });
-    }
-    return out;
-  };
-  const [sa, sb] = [side(a), side(b)];
-  for (const [key, ea] of sb) {
-    const eb = sa.get(key);
+  for (const [key, ea] of b.deps) {
+    const eb = a.deps.get(key);
     if (!eb) c.oneSided('added', ea);
-    else if (eb.resolved !== undefined && ea.resolved !== undefined) {
-      const names = [...new Set([...eb.touched, ...ea.touched])].sort();
-      c.versions(ea.pkg, eb.resolved, ea.resolved, names.length === 0 ? { kind: 'gradle-coord' } : { kind: 'gradle-var', names });
-    }
+    else c.versions(ea.pkg, eb.version, ea.version, { kind: 'gradle-coord' });
   }
-  for (const [key, eb] of sa) if (!sb.has(key)) c.oneSided('removed', eb);
+  for (const [key, eb] of a.deps) if (!b.deps.has(key)) c.oneSided('removed', eb);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

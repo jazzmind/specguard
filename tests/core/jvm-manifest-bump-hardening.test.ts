@@ -83,8 +83,9 @@ describe('hardening: capped refusal text', () => {
     }
     const name = 'n'.repeat(3_000);
     const v = classifyJvmManifest('build.gradle', 'x', `implementation "g:a:${ref(name)}"\n`);
-    expect(reasons(v)).toContain(name.slice(0, LIMIT));
+    expect(reasons(v)).toContain('a version from a variable is not compared');
     expect(reasons(v)).not.toContain(name.slice(0, LIMIT + 1));
+    expect(reasons(v).length).toBeLessThan(600);
   });
 
   // [claims: capabilities/jvm-manifest-bumps#refusal-quote-capped]
@@ -95,8 +96,7 @@ describe('hardening: capped refusal text', () => {
     expect(reason).toContain(name.slice(0, LIMIT));
     expect(reason).not.toContain(name.slice(0, LIMIT + 1));
     const short = classifyJvmManifest('build.gradle', 'x', 'implementation "g:a:$missing"\n');
-    expect(reasons(short)).toContain('the version variable missing is not defined');
-    expect(reasons(short)).not.toContain('…');
+    expect(reasons(short)).toContain('a version from a variable is not compared');
   });
 });
 
@@ -149,7 +149,7 @@ describe('hardening: comments are never live dependencies', () => {
   it('does not let a commented-out assignment define a variable', () => {
     const g = (v: string): string => `// ext.v = '${v}'\ndependencies {\n  implementation "g:a:$v"\n}\n`;
     const r = classifyJvmManifest('build.gradle', g('1.0.0'), g('1.0.1'));
-    expect(reasons(r)).toMatch(/version variable v is not defined/);
+    expect(reasons(r)).toMatch(/version from a variable is not compared/);
     expect(worstJvmBump([r]).bump).toBe('unknown');
   });
 

@@ -106,14 +106,10 @@ describe('JVM manifest bumps', () => {
   });
 
   // [claims: capabilities/jvm-manifest-bumps#gradle-build-bump]
-  it('classifies Gradle string notation in Kotlin and Groovy, with and without a variable', () => {
+  it('classifies Gradle string notation in Kotlin and Groovy, as literal coordinates', () => {
     expect(pair('build.gradle.kts', 'gradle-kts-patch.before', 'gradle-kts-patch.after')).toEqual({ changes: [{ package: GUAVA, from: '31.1.0', to: '31.1.1', bump: 'patch' }], refusals: [] });
     expect(pair('build.gradle.kts', 'gradle-kts-patch.before', 'gradle-kts-minor.after').changes).toEqual([{ package: GUAVA, from: '31.1.0', to: '31.2.0', bump: 'minor' }]);
     expect(pair('build.gradle.kts', 'gradle-kts-patch.before', 'gradle-kts-major.after').changes).toEqual([{ package: GUAVA, from: '31.1.0', to: '32.0.0', bump: 'major' }]);
-    expect(pair('build.gradle.kts', 'gradle-kts-patch.before', 'gradle-kts-var.after')).toEqual({
-      changes: [{ package: 'com.fasterxml.jackson.core:jackson-databind', from: '2.15.3', to: '2.15.4', bump: 'patch' }],
-      refusals: [],
-    });
     expect(pair('build.gradle', 'gradle-groovy-clean.before', 'gradle-groovy-clean.after')).toEqual({ changes: [{ package: GUAVA, from: '31.1.0', to: '31.1.1', bump: 'patch' }], refusals: [] });
   });
 
