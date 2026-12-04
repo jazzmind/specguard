@@ -10,7 +10,7 @@ import path from 'node:path';
 
 import type { Verdict } from './behavior-verdict.js';
 import { lockfilePackages } from './lockfile-packages.js';
-import { classifyJvmManifest, isJvmManifestFile, worstJvmBump, type JvmResult } from './jvm-manifest-bump.js';
+import { classifyJvmManifest, isJvmManifestFile, quote, worstJvmBump, type JvmResult } from './jvm-manifest-bump.js';
 
 /** Files a dependency fix may change and still be auto-merged: manifests and lockfiles, nothing else. */
 const MANIFESTS = new Set([
@@ -228,10 +228,17 @@ export function autoMergeDecision(i: AutoMergeInput): AutoMergeDecision {
   if (i.changedFiles.length === 0) no('the change touches no files');
   if (outside.length > 0) no(`the change touches files other than manifests and lockfiles: ${outside.slice(0, 3).join(', ')}${outside.length > 3 ? ', ...' : ''}`);
 
+  // Two texts for one path would let the gate and the lockfile pairing read different files: refuse.
+  const seen = new Set<string>();
+  for (const m of i.jvmManifests ?? []) {
+    const key = path.posix.normalize(m.file.replace(/\\/g, '/'));
+    if (seen.has(key)) no(`${m.file}: manifest text was supplied more than once, so which text is meant is unclear`);
+    seen.add(key);
+  }
   const jvmResults: JvmResult[] = [];
   for (const f of i.changedFiles.filter(isJvmManifestFile)) {
     const t = (i.jvmManifests ?? []).find((m) => m.file === f);
-    if (t) jvmResults.push(classifyJvmManifest(f, t.before, t.after));
+    if (t) jvmResults.push(classifyJvmManifest(f, t.before, t.after, (i.jvmManifests ?? []).filter((m) => i.changedFiles.includes(m.file))));
     else no(`${f}: manifest text not supplied, so its version change cannot be read`);
   }
   const jvm = jvmResults.length > 0 ? worstJvmBump(jvmResults) : undefined;
@@ -248,8 +255,8 @@ export function autoMergeDecision(i: AutoMergeInput): AutoMergeDecision {
     if (major === undefined || major < 1) no(`a minor bump to ${toVersion} is not auto-merged below version 1.0 (0.x minors may break)`);
   }
   for (const ch of jvmResults.flatMap((r) => r.changes)) {
-    if (ch.bump === 'minor' && (majorOf(ch.to) ?? 0) < 1) no(`a minor bump of ${ch.package} to ${ch.to} is not auto-merged below version 1.0 (0.x minors may break)`);
-    if (ch.package !== pkg && (i.denyPackages ?? []).includes(ch.package)) no(`${ch.package} is on remediate.autoMerge.denyPackages`);
+    if (ch.bump === 'minor' && (majorOf(ch.to) ?? 0) < 1) no(`a minor bump of ${quote(ch.package)} to ${quote(ch.to)} is not auto-merged below version 1.0 (0.x minors may break)`);
+    if (ch.package !== pkg && (i.denyPackages ?? []).includes(ch.package)) no(`${quote(ch.package)} is on remediate.autoMerge.denyPackages`);
   }
   if ((i.denyPackages ?? []).includes(pkg)) no(`${pkg} is on remediate.autoMerge.denyPackages`);
 
