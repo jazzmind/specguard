@@ -228,3 +228,45 @@ describe('variables and apply from are refused in Gradle scripts', () => {
     expect(worstJvmBump([classifyJvmManifest(name, f('1.0.0'), f('1.0.1'))]).bump).toBe('patch');
   });
 });
+
+describe('code that changes what resolves is refused', () => {
+  const body = (extra: string) => (v: string): string => `dependencies {\n  implementation "g:a:${v}"\n}\n${extra}\n`;
+  const gradle: Array<[string, string]> = [
+    ['resolutionStrategy force', 'configurations { all { resolutionStrategy { force "g:a:2.0.0" } } }'],
+    ['eachDependency', "configurations.all { resolutionStrategy.eachDependency { if (requested.version == '1.0.1') useVersion '9.0.0' } }"],
+    ['dependencySubstitution', 'configurations { x { resolutionStrategy.dependencySubstitution { substitute module("g:a") using module("g:b:9.0.0") } } }'],
+    ['constraints', 'dependencies { constraints { implementation "g:a:2.0.0" } }'],
+    ['subprojects', 'subprojects { configurations.all { resolutionStrategy { force "g:a:2.0.0" } } }'],
+    ['allprojects', 'allprojects { }'],
+    ['configureEach', 'configurations.configureEach { }'],
+    ['enforcedPlatform', 'dependencies { implementation enforcedPlatform("g:bom:1.0") }'],
+  ];
+  // [claims: capabilities/jvm-manifest-bumps#gradle-resolution-refused]
+  it.each(gradle)('%s is refused', (_n, extra) => {
+    const f = body(extra);
+    const r = classifyJvmManifest('build.gradle', f('1.0.0'), f('1.0.1'));
+    expect(worstJvmBump([r]).bump).toBe('unknown');
+  });
+  // [claims: capabilities/jvm-manifest-bumps#gradle-resolution-refused]
+  it('the same words inside a string or a comment are not refused', () => {
+    const f = body('// force it\ndef s = "force subprojects"');
+    expect(worstJvmBump([classifyJvmManifest('build.gradle', f('1.0.0'), f('1.0.1'))]).bump).toBe('patch');
+  });
+  // [claims: capabilities/jvm-manifest-bumps#gradle-resolution-refused]
+  it.each([
+    ['build.gradle', 'a second declaration', '  runtimeOnly "g:a:2.0.0"\n'],
+    ['build.gradle', 'a map-form declaration', "  runtimeOnly group: 'g', name: 'a', version: '2.0.0'\n"],
+    ['build.gradle.kts', 'a second declaration', '  runtimeOnly("g:a:2.0.0")\n'],
+  ])('%s with %s is refused', (name, _n, line) => {
+    const kts = name.endsWith('.kts');
+    const f = (v: string): string => `dependencies {\n  implementation${kts ? `("g:a:${v}")` : ` "g:a:${v}"`}\n${line}}\n`;
+    expect(worstJvmBump([classifyJvmManifest(name, f('1.0.0'), f('1.0.1'))]).bump).toBe('unknown');
+  });
+  // [claims: capabilities/jvm-manifest-bumps#gradle-resolution-refused]
+  it('a pom with a profile that sets the same property is refused, and one without still passes', () => {
+    const pom = (v: string, profile: string): string => `<project><properties><v>${v}</v></properties><dependencies><dependency><groupId>g</groupId><artifactId>a</artifactId><version>\${v}</version></dependency></dependencies>${profile}</project>`;
+    const p = '<profiles><profile><id>x</id><activation><activeByDefault>true</activeByDefault></activation><properties><v>9.0.0</v></properties></profile></profiles>';
+    expect(worstJvmBump([classifyJvmManifest('pom.xml', pom('1.0.0', p), pom('1.0.1', p))]).bump).toBe('unknown');
+    expect(worstJvmBump([classifyJvmManifest('pom.xml', pom('1.0.0', ''), pom('1.0.1', ''))]).bump).toBe('patch');
+  });
+});

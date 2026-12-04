@@ -223,6 +223,8 @@ interface Pom {
   props: Map<string, string>;
   deps: Map<string, Entry>;
   boms: Map<string, Entry>;
+  /** The POM has a `<profiles>` element, whose properties and dependencies can change what resolves. */
+  profiles: boolean;
 }
 
 interface XNode {
@@ -305,7 +307,7 @@ const kidText = (n: XNode, name: string): string | undefined => {
 function readPom(src: string): Pom | undefined {
   const root = parseXml(src);
   if (!root) return undefined;
-  const pom: Pom = { props: new Map(), deps: new Map(), boms: new Map() };
+  const pom: Pom = { props: new Map(), deps: new Map(), boms: new Map(), profiles: kid(root, 'profiles') !== undefined };
   for (const p of kid(root, 'properties')?.kids ?? []) pom.props.set(p.name, p.text.trim());
   const walk = (node: XNode, trail: string[]): void => {
     for (const k of node.kids) {
@@ -357,6 +359,7 @@ function classifyPom(before: string, after: string, c: Collector, file: string):
   const a = readPom(before);
   const b = readPom(after);
   if (!a || !b) return c.refuse(`no dependency version change was recognised in ${file}: the ${!a ? 'old' : 'new'} text is not well-formed XML`);
+  if (a.profiles || b.profiles) return c.refuse(`${file} has a <profiles> element, whose properties and dependencies can change which version resolves, so the parser does not read it`);
 
   /** The version with its properties filled in: undefined when none is written, null when a property is not defined here. */
   const resolve = (pom: Pom, e: Entry, touched: string[] = []): string | null | undefined => {
@@ -402,11 +405,33 @@ const PLATFORM = /\b(enforcedPlatform|platform)\s*\(\s*(['"])([^'"]*)\2\s*\)/g;
 const CONSTRAINT = /\b(strictly|require|prefer)\s*(?:\(\s*)?(['"])([^'"\n]*)\2|\brejectAll\s*\(/g;
 /** A script that pulls in another file can define or change anything. */
 const APPLY_FROM = /\bapply\s*\(?\s*from\b/;
+/** Words that change which version resolves, whatever the coordinate says. Matched in code, with strings and comments blanked. */
+const RESOLUTION_WORDS = /\b(resolutionStrategy|force|eachDependency|useVersion|useTarget|dependencySubstitution|substitute|constraints|allprojects|subprojects|configureEach|enforcedPlatform)\b|\bconfigurations\s*\.\s*all\b/g;
+const MAP_DEP = /\bgroup\s*[:=]\s*(['"])([\w.-]+)\1\s*,\s*name\s*[:=]\s*(['"])([\w.-]+)\3/g;
+
+/** The code with every single-line string and every comment blanked to spaces (comments are already blank in `src`). */
+function blankStrings(src: string): string {
+  let out = '';
+  let at = 0;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i]!;
+    if (ch !== '"' && ch !== "'") continue;
+    let j = i + 1;
+    while (j < src.length && src[j] !== ch && src[j] !== '\n') j += src[j] === '\\' ? 2 : 1;
+    const end = Math.min(src[j] === ch ? j + 1 : j, src.length);
+    out += src.slice(at, i) + ' '.repeat(end - i);
+    at = i = end - 1;
+  }
+  return out + src.slice(at);
+}
 
 interface Gradle {
   /** The text uses syntax the parser reads differently from Groovy or Kotlin (see blankComments). */
   nestedComment: boolean;
   applyFrom: boolean;
+  /** Resolution-changing words found in the code, and `group:artifact` pairs declared more than once. */
+  resolution: string[];
+  duplicates: string[];
   deps: Map<string, Entry>;
   platforms: Set<string>;
   constraints: string[];
@@ -480,7 +505,7 @@ function blankComments(src: string, kotlin: boolean): { text: string; nested: bo
 
 function readGradle(raw: string, kotlin: boolean): Gradle {
   const { text: src, nested } = blankComments(raw, kotlin);
-  const g: Gradle = { nestedComment: nested, applyFrom: APPLY_FROM.test(src), deps: new Map(), platforms: new Set(), constraints: [], unreadable: [] };
+  const g: Gradle = { nestedComment: nested, applyFrom: APPLY_FROM.test(src), resolution: [...new Set([...blankStrings(src).matchAll(RESOLUTION_WORDS)].map((m) => m[1] ?? 'configurations.all'))], duplicates: [], deps: new Map(), platforms: new Set(), constraints: [], unreadable: [] };
   // Blank every platform() call in one pass over the match offsets, so many calls stay linear.
   let rest = '';
   let at = 0;
@@ -499,6 +524,8 @@ function readGradle(raw: string, kotlin: boolean): Gradle {
     count.set(pkg, n);
     g.deps.set(`${pkg}#${n}`, { pkg, version: m[4] });
   }
+  for (const m of rest.matchAll(MAP_DEP)) count.set(`${m[2]}:${m[4]}`, (count.get(`${m[2]}:${m[4]}`) ?? 0) + 1);
+  g.duplicates = [...count].filter(([, n]) => n > 1).map(([k]) => k);
   return g;
 }
 
@@ -509,6 +536,8 @@ function classifyGradle(before: string, after: string, c: Collector, kotlin: boo
   if (a.nestedComment || b.nestedComment) return c.refuse('the file has a nested block comment, a triple-quoted string, a string template that holds a quote or spans lines, or a slash outside any string or comment, which Groovy and Kotlin read differently, so the parser does not guess what is commented out');
   if (a.applyFrom || b.applyFrom) return c.refuse('the script applies another file (apply from), which can define or change any version, so the parser does not read it');
 
+  for (const w of new Set([...a.resolution, ...b.resolution])) c.refuse(`the script uses ${w}, which can change the version that resolves whatever the coordinate says, so the parser does not read it`);
+  for (const d of new Set([...a.duplicates, ...b.duplicates])) c.refuse(`${quote(d)} is declared more than once, so the parser cannot tell which version wins`, d);
   // A dynamic version or a constraint block is refused whether or not it changed.
   for (const k of new Set([...a.constraints, ...b.constraints])) c.refuse(`it uses a ${k} version constraint, which the parser does not read`);
 
