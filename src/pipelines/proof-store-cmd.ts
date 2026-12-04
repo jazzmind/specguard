@@ -37,7 +37,7 @@ import type { PipelineResult, SpecGuardConfig } from '../core/types.js';
 import { emptyResult } from '../core/types.js';
 import { cliVersion } from '../core/version.js';
 import { loadTrace } from './check.js';
-import { freshLedger, loadEffectiveLedger, readOnlyLedgerStore } from './proof-sources.js';
+import { freshLedger, loadEffectiveLedger, readOnlyLedgerStore, sourceCounts } from './proof-sources.js';
 import { buildStatementInput } from './statement-input.js';
 
 const rootOf = (config: SpecGuardConfig): string => config.rootDir ?? process.cwd();
@@ -205,7 +205,7 @@ export async function runProofPublish(config: SpecGuardConfig, opts: ProofPublis
 
   const eff = await loadEffectiveLedger(config, { localOrigin: inCi ? 'stored' : 'local', withFreshness: true, head: info.commit });
   const fresh = freshLedger(eff, { includeLocal: provisional });
-  const compact = compactLedger(fresh, { commit: info.commit, deps: dependencyFingerprint(root) });
+  const compact = compactLedger(fresh, { commit: info.commit, deps: dependencyFingerprint(root), origin: provisional ? 'local' : 'ci' });
   if (compact.rows.length === 0) return refuse(`no ${provisional ? '' : 'CI '}evidence is fresh at ${info.commit.slice(0, 7)}: run the tests and ingest the results first (specguard test run)`);
 
   const dirty = changedFiles(root).filter((f) => compact.files[f] !== undefined);
@@ -368,7 +368,7 @@ export async function runProofNotes(config: SpecGuardConfig, opts: ProofNotesOpt
   }
   if (opts.commit === undefined) {
     const eff = await loadEffectiveLedger(config);
-    const counts = [...eff.sourceOf.values()].reduce((n, s) => ({ ci: n.ci + (s.kind === 'note' && !eff.note?.provisional ? 1 : 0), local: n.local + (s.kind === 'local' ? 1 : 0) }), { ci: 0, local: 0 });
+    const counts = sourceCounts(eff);
     log(`effective evidence here: ${counts.ci} row(s) from the note, ${counts.local} from the local cache`);
     for (const w of eff.warnings) if (!result.messages.includes(`warning: ${w}`)) log(`warning: ${w}`);
   }

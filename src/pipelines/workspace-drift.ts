@@ -64,6 +64,7 @@ function getChangedFilesInRepo(repoAbsPath: string, since: string): string[] {
     const out = execFileSync('git', ['diff', '--name-only', since], {
       cwd: repoAbsPath,
       encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
     return out
       .split('\n')

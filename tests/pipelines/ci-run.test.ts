@@ -448,6 +448,8 @@ describe('the proof note [ci-run-note]', () => {
     if (!read?.ok) throw new Error('no imported note');
     expect(read.note).toMatchObject({ commit: merged, importedFrom: { commit: s.head, reason: 'tree-equal' } });
     expect(read.note.rows.length).toBeGreaterThan(0);
+    // verification is off, so the imported rows are not vouched for by CI: they read as local
+    expect(read.note.rows.every((x) => x.origin === 'local')).toBe(true);
   });
 });
 

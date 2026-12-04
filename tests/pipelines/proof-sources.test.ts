@@ -6,16 +6,16 @@ import { describe, expect, it } from 'vitest';
 import type { ApiCheckRun } from '../../src/ci/github-api.js';
 import { loadConfig } from '../../src/core/config.js';
 import type { LayerProof } from '../../src/core/proof-ledger.js';
-import { noteDigest, serializeNote } from '../../src/core/proof-note.js';
+import { noteDigest, serializeNote, type ProofNote } from '../../src/core/proof-note.js';
 import type { CapabilityStatement } from '../../src/core/proof-statement.js';
-import { readNote, resolveNotesConfig } from '../../src/core/proof-store.js';
+import { readNote, resolveNotesConfig, writeAndPushNote } from '../../src/core/proof-store.js';
 import { runSpecApprove } from '../../src/pipelines/approve.js';
 import { runCheck } from '../../src/pipelines/check.js';
 import { runCoverageIngest } from '../../src/pipelines/coverage-ingest.js';
 import { ingestVerdicts, walkClaimVerdicts } from '../../src/pipelines/proof.js';
-import { chooseRow, evidenceSourceLabel, loadEffectiveLedger, readOnlyStore, rowKey } from '../../src/pipelines/proof-sources.js';
+import { chooseRow, evidenceSourceLabel, loadEffectiveLedger, readOnlyStore, rowKey, sourceCounts } from '../../src/pipelines/proof-sources.js';
 import { runProofPublish } from '../../src/pipelines/proof-store-cmd.js';
-import { sh } from '../helpers/notes-git.js';
+import { sh, testNote } from '../helpers/notes-git.js';
 import type { TmpRepo } from '../helpers/repo.js';
 import { AUTH_SPEC, gitCommit, gitInit, makeV2Repo } from '../helpers/v2-repo.js';
 
@@ -58,6 +58,8 @@ describe('chooseRow [proof-store]', () => {
     const failed = (ingestedAt = '2026-10-24T00:00:00.000Z') => ({ row: row({ verdict: 'failed', origin: 'local', ingestedAt }), fresh: true });
     const stale = (verdict: 'proven' | 'failed', ingestedAt: string) => ({ row: row({ verdict, ingestedAt }), fresh: false });
 
+    // a local pass with a self-set far-future ingestedAt never hides a CI failure
+    expect(chooseRow(proven('local', '2099-01-01T00:00:00.000Z'), { row: row({ verdict: 'failed', origin: 'ci' }), fresh: true })).toBe('note');
     expect(chooseRow(failed(), proven('ci'))).toBe('local');
     expect(chooseRow(proven('ci'), { row: row({ verdict: 'error', origin: 'ci' }), fresh: true })).toBe('note');
     expect(chooseRow(failed('2026-10-26T00:00:00.000Z'), { row: row({ verdict: 'failed', origin: 'ci' }), fresh: true })).toBe('local');
@@ -80,6 +82,45 @@ describe('chooseRow [proof-store]', () => {
 });
 
 describe('the effective ledger [proof-store]', () => {
+  // [claims: capabilities/proof-store#store-effective-row-origin]
+  it('a laptop note whose rows claim ci stays local after CI merges its own note, read back through the effective ledger', async () => {
+    const repo = await provenRepo('local');
+    const commit = sh(repo.dir, 'rev-parse', 'HEAD');
+    const notes = resolveNotesConfig();
+    const mk = (over: Partial<ProofNote>, claims: string[], origin: 'ci' | 'local', at: string): ProofNote =>
+      testNote(commit, {
+        tree: sh(repo.dir, 'rev-parse', 'HEAD^{tree}'),
+        files: {},
+        createdAt: at,
+        ...over,
+        rows: claims.map((claim) => ({ claim, layer: 'unclassified' as const, verdict: 'proven' as const, runId: `run-${origin}`, specHash: 'f'.repeat(64), hashVersion: 1, files: [], exercised: 1, counterexamples: 0, provedAt: commit, ingestedAt: at, origin })),
+      });
+    const T1 = '2026-10-25T01:00:00.000Z';
+    const T2 = '2026-10-25T02:00:00.000Z';
+    const laptop = mk({ ci: { provider: 'other', event: 'local' } }, [LOGIN, LOGOUT], 'ci', T1);
+    expect((await writeAndPushNote(repo.dir, notes, laptop, { push: false })).written).toBe(true);
+    const ci = mk({ ci: { provider: 'github', event: 'push', repo: 'o/r' } }, [LOGIN], 'ci', T2);
+    expect(await writeAndPushNote(repo.dir, notes, ci, { push: false })).toMatchObject({ written: true, merged: true });
+    rmSync(path.join(repo.dir, '.specguard/proofs.json'), { force: true });
+    repo.write('docs-note.txt', 'moved on\n');
+    gitCommit(repo.dir, 'move on');
+    const eff = await loadEffectiveLedger(await loadConfig(repo.dir), { withFreshness: true });
+    expect(eff.note?.provisional).toBe(false);
+    expect(eff.ledger.proofs[LOGIN].origin).toBe('ci');
+    expect(eff.ledger.proofs[LOGOUT].origin).toBe('local');
+  });
+
+  // [claims: capabilities/proof-store#store-effective-row-origin]
+  it('sourceCounts counts note rows by their origin and reads a row with no origin as local', () => {
+    const layered = (origin?: 'ci' | 'local') => ({ claim: 'x', verdict: 'proven', layers: { unclassified: row(origin ? { origin } : {}) } }) as never;
+    const eff = {
+      note: { provisional: false },
+      sourceOf: new Map([[rowKey('capabilities/a#c1', 'unclassified'), { kind: 'note', fresh: true }], [rowKey('capabilities/a#c2', 'unclassified'), { kind: 'note', fresh: true }], [rowKey('capabilities/a#c3', 'unclassified'), { kind: 'note', fresh: true }]]),
+      ledger: { version: 1, proofs: { 'capabilities/a#c1': layered('ci'), 'capabilities/a#c2': layered('local'), 'capabilities/a#c3': layered() } },
+    } as never;
+    expect(sourceCounts(eff)).toEqual({ ci: 1, local: 2 });
+  });
+
   // [claims: capabilities/proof-store#store-effective-ledger]
   it('note rows from an ancestor prove unchanged claims at HEAD with no local ledger, as CI evidence', async () => {
     const repo = await provenRepo('ci');
@@ -143,7 +184,7 @@ describe('the effective ledger [proof-store]', () => {
     const file = path.join(repo.dir, '.git', 'newer.json');
     writeFileSync(file, JSON.stringify({ schema: 'specguard.proof-note', version: 99, commit: head }));
     sh(repo.dir, 'notes', '--ref=refs/notes/specguard', 'add', '-C', sh(repo.dir, 'hash-object', '-w', file), head);
-    const eff = await loadEffectiveLedger(await loadConfig(repo.dir));
+    const eff = await loadEffectiveLedger(await loadConfig(repo.dir), { withFreshness: true });
     expect(eff.note).toBeUndefined();
     expect(eff.warnings.join('\n')).toMatch(/newer SpecGuard wrote the proof note on .*upgrade/);
     expect(eff.ledger.proofs[LOGIN]).toMatchObject({ verdict: 'proven', origin: 'local' });
@@ -152,7 +193,7 @@ describe('the effective ledger [proof-store]', () => {
   // [claims: capabilities/proof-store#store-effective-ledger]
   it('read only: update throws, so no pipeline can write a merged view back', async () => {
     const repo = await provenRepo('local');
-    const eff = await loadEffectiveLedger(await loadConfig(repo.dir));
+    const eff = await loadEffectiveLedger(await loadConfig(repo.dir), { withFreshness: true });
     const store = readOnlyStore(eff);
     expect(await store.read()).toBe(eff.ledger);
     expect(() => store.update(() => undefined)).toThrow(/read-only/);
@@ -186,6 +227,28 @@ describe('the effective ledger [proof-store]', () => {
     const off = await loadEffectiveLedger(offConfig, { api: { listCheckRuns: async () => { calls += 1; return []; } } });
     expect(off.note?.verified).toBe('unverified');
     expect(calls).toBe(0);
+  });
+});
+
+describe('row origin in the effective ledger [proof-store]', () => {
+  // [claims: capabilities/proof-store#store-effective-row-origin]
+  it('a row a CI-header note marks local stays local evidence, and a CI row stays CI', async () => {
+    const repo = await provenRepo('ci');
+    const noted = await noteThenMoveOn(repo);
+    const config = await loadConfig(repo.dir);
+    const parsed = readNote(repo.dir, resolveNotesConfig(config.proofStore), noted);
+    if (!parsed?.ok) throw new Error('note missing');
+    expect(parsed.note.ci.event).not.toBe('local');
+    const mixed = { ...parsed.note, rows: parsed.note.rows.map((r) => ({ ...r, origin: r.claim === LOGOUT ? ('local' as const) : ('ci' as const) })) };
+    const file = path.join(repo.dir, '.git', 'mixed.json');
+    writeFileSync(file, serializeNote(mixed));
+    sh(repo.dir, 'notes', '--ref=refs/notes/specguard', 'add', '-f', '-C', sh(repo.dir, 'hash-object', '-w', file), noted);
+
+    const eff = await loadEffectiveLedger(config);
+    expect(eff.ledger.proofs[LOGIN].origin).toBe('ci');
+    expect(eff.ledger.proofs[LOGOUT].origin).toBe('local');
+    for (const layer of Object.values(eff.ledger.proofs[LOGOUT].layers ?? {})) expect(layer?.origin).toBe('local');
+    expect(evidenceSourceLabel(eff, 'capabilities/auth')).toMatch(/^mixed: \d+ ci, \d+ local$/);
   });
 });
 

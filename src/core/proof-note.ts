@@ -43,6 +43,8 @@ export interface NoteRow {
   /** Commit where this evidence was earned (== ProofNote.commit for rows earned in this run). */
   provedAt: string;
   ingestedAt: string;
+  /** Kind of run that produced this row. Absent in notes written before it existed: the note header decides then. */
+  origin?: 'local' | 'ci';
   /** Changed claims only: red->green by construction (change protocol). */
   sensitivity?: { kind: 'red-green'; red: 'fail' | 'error'; tests: number } | { kind: 'mutation'; score: number; killed: number };
 }
@@ -151,6 +153,7 @@ export const NoteRowSchema = z.looseObject({
   evidence: z.enum(PROOF_EVIDENCE).optional(),
   provedAt: z.string(),
   ingestedAt: z.string(),
+  origin: z.enum(['local', 'ci']).optional(),
   sensitivity: z
     .discriminatedUnion('kind', [
       z.looseObject({ kind: z.literal('red-green'), red: z.enum(['fail', 'error']), tests: nonNegInt }),
@@ -297,8 +300,48 @@ export function noteDigest(serialized: string): string {
   return createHash('sha256').update(serialized, 'utf8').digest('hex');
 }
 
-/** Ledger rows -> note rows + files table. Only rows fresh at `commit` are passed in (the caller filters). */
-export function compactLedger(ledger: ProofLedger, opts: { commit: string; deps?: string }): Pick<ProofNote, 'files' | 'rows' | 'deps'> {
+/** The origin a note's header gives its rows that carry none of their own. */
+const headerOrigin = (note: ProofNote): 'local' | 'ci' => (note.ci.event === 'local' ? 'local' : 'ci');
+
+/** A row can never rank above its note's header: under a `local` header every row is local, whatever it says of itself. */
+const rowOriginIn = (row: NoteRow, note: ProofNote): 'local' | 'ci' => (note.ci.event === 'local' ? 'local' : (row.origin ?? 'ci'));
+
+/**
+ * The note CI publishes for a commit whose tree equals the tree of a candidate's commit. The header is CI's own, so the
+ * candidate's rows must not borrow it: unless the candidate passed its check-run verification (and never for a `local`-header candidate), every row is local and
+ * the candidate's `certified` summary is lowered to `provisional`.
+ */
+export function importNote(candidate: ProofNote, as: Pick<ProofNote, 'commit' | 'tree' | 'parents' | 'createdAt' | 'ci'>, verified: boolean): ProofNote {
+  // A local-header candidate is demoted even when marked verified: a laptop note is never CI evidence.
+  const trusted = verified && candidate.ci.event !== 'local';
+  const source = trusted ? candidate : demoteToLocal(candidate);
+  // Local rows can only be provisional: the candidate's own certified level must not ride into a note under CI's header.
+  const down = (level: CertLevel): CertLevel => (level === 'certified' ? 'provisional' : level);
+  const summary = candidate.statement;
+  const statement: NoteStatementSummary = trusted
+    ? summary
+    : {
+        ...summary,
+        level: down(summary.level),
+        counts: { ...summary.counts, provisional: (summary.counts.provisional ?? 0) + (summary.counts.certified ?? 0), certified: 0 },
+        capabilities: summary.capabilities.map((c) => ({ ...c, level: down(c.level) })),
+      };
+  return { ...source, statement, ...as, importedFrom: { commit: candidate.commit, reason: 'tree-equal' } };
+}
+
+/**
+ * The note as CI sees a note it did not write and has not verified: every row is local evidence. CI vouches only for
+ * rows from its own run and for notes whose check run it has verified.
+ */
+export function demoteToLocal(note: ProofNote): ProofNote {
+  return { ...note, rows: note.rows.map((row) => ({ ...row, origin: 'local' as const })) };
+}
+
+/**
+ * Ledger rows -> note rows + files table. Only rows fresh at `commit` are passed in (the caller filters).
+ * `origin` is the kind of run writing the note; it is stamped on every row.
+ */
+export function compactLedger(ledger: ProofLedger, opts: { commit: string; deps?: string; origin?: 'local' | 'ci' }): Pick<ProofNote, 'files' | 'rows' | 'deps'> {
   const files: Record<string, string> = {};
   const rows: NoteRow[] = [];
   for (const key of Object.keys(ledger.proofs).sort(cmp)) {
@@ -324,6 +367,7 @@ export function compactLedger(ledger: ProofLedger, opts: { commit: string; deps?
         ...(proof.evidence !== undefined && { evidence: proof.evidence }),
         provedAt: proof.repoSha ?? opts.commit,
         ingestedAt: proof.ingestedAt,
+        ...(opts.origin !== undefined && { origin: opts.origin }),
       });
     }
   }
@@ -331,7 +375,7 @@ export function compactLedger(ledger: ProofLedger, opts: { commit: string; deps?
   return { files: canonical(files) as Record<string, string>, rows, ...(opts.deps !== undefined && { deps: opts.deps }) };
 }
 
-/** Note -> ProofLedger with origin 'ci', repoSha = provedAt, fileHashes rehydrated, layers rebuilt via mergeLayerRecord. */
+/** Note -> ProofLedger with each row's own origin (the header's when it has none), repoSha = provedAt, fileHashes rehydrated, layers rebuilt via mergeLayerRecord. */
 export function expandNote(note: ProofNote): ProofLedger {
   const proofs: Record<string, ProofRecord> = {};
   for (const row of [...note.rows].sort(rowOrder)) {
@@ -352,7 +396,7 @@ export function expandNote(note: ProofNote): ProofLedger {
       exercised: row.exercised,
       counterexamples: row.counterexamples,
       ...(row.evidence !== undefined && { evidence: row.evidence }),
-      origin: note.ci.event === 'local' ? 'local' : 'ci',
+      origin: rowOriginIn(row, note),
       ...(note.ci.repo !== undefined && { repo: note.ci.repo }),
       ...(note.ci.ref !== undefined && { branch: note.ci.ref }),
       ...(note.ci.actor !== undefined && { actor: note.ci.actor }),
@@ -399,6 +443,11 @@ const isFailure = (v: StoredVerdict): boolean => v === 'failed' || v === 'error'
 
 /** The row that stands for a (claim, layer) when two runs of one commit both have evidence. Symmetric in its arguments. */
 function chooseRow(a: NoteRow, b: NoteRow): NoteRow {
+  // Across origins a failure always wins, whatever either row says about when it was ingested; after that CI beats local.
+  if ((a.origin ?? 'ci') !== (b.origin ?? 'ci')) {
+    if (isFailure(a.verdict) !== isFailure(b.verdict)) return isFailure(a.verdict) ? a : b;
+    return a.origin === 'ci' ? a : b;
+  }
   if (a.runId === b.runId && isFailure(a.verdict) !== isFailure(b.verdict)) return isFailure(a.verdict) ? a : b;
   if (a.ingestedAt !== b.ingestedAt) return a.ingestedAt > b.ingestedAt ? a : b;
   // Same instant: a failure, then the later run id, then the serialization, so the pick never depends on argument order.
@@ -420,7 +469,10 @@ export function mergeNotes(existing: ProofNote, incoming: ProofNote): ProofNote 
   // Each chosen row keeps the hashes of the note it came from.
   const chosen = new Map<string, { row: NoteRow; note: ProofNote }>();
   for (const source of [older, newer]) {
-    for (const row of source.rows) {
+    for (const unstamped of source.rows) {
+      // Every row takes its origin from its source note now, never above that note's header: the merged note has one header.
+      const stamped = rowOriginIn(unstamped, source);
+      const row: NoteRow = unstamped.origin === stamped ? unstamped : { ...unstamped, origin: stamped };
       const key = `${row.claim}\u0000${row.layer}`;
       const held = chosen.get(key);
       chosen.set(key, !held || chooseRow(held.row, row) === row ? { row, note: source } : held);

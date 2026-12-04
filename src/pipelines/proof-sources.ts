@@ -244,7 +244,9 @@ export async function loadEffectiveLedger(config: SpecGuardConfig, opts: Effecti
     }
   }
   const provisional = note.ci.event === 'local';
-  const fromNote = relabelled(expandNote(note), provisional ? 'local' : 'ci');
+  // Rows keep the origin the expanded note gives them; only a note under a `local` header is local throughout.
+  const expanded = expandNote(note);
+  const fromNote = provisional ? relabelled(expanded, 'local') : expanded;
   const [localFresh, noteFresh] = await Promise.all([
     layerFreshness(config, 'the local cache', local),
     layerFreshness(config, `proof note @${short}`, fromNote),
@@ -316,7 +318,10 @@ export function sourceCounts(eff: EffectiveLedger, specKey?: string): { ci: numb
     if (source.fresh === false) continue;
     const claim = key.slice(0, key.indexOf('\u0000'));
     if (specKey !== undefined && specKeyOfKey(claim) !== specKey) continue;
-    if (source.kind === 'note' && !eff.note?.provisional) ci += 1;
+    const layer = key.slice(key.indexOf('\u0000') + 1) as EvidenceLayer;
+    const record = eff.ledger.proofs[claim];
+    const origin = (record ? layersOf(record)[layer]?.origin : undefined) ?? 'local';
+    if (source.kind === 'note' && !eff.note?.provisional && origin !== 'local') ci += 1;
     else local += 1;
   }
   return { ci, local };
