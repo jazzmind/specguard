@@ -407,7 +407,13 @@ const PLATFORM = /\b(enforcedPlatform|platform)\s*\(\s*(['"])([^'"]*)\2\s*\)/g;
 const CONSTRAINT = /\b(strictly|require|prefer)\s*(?:\(\s*)?(['"])([^'"\n]*)\2|\brejectAll\s*\(/g;
 const ASSIGN = /\b(\w+)\s*=\s*(['"])([^'"\n]*)\2|\bextra\s*\[\s*(['"])(\w+)\4\s*\]\s*=\s*(['"])([^'"\n]*)\6/g;
 
+/** A version variable is only trusted when it is defined once, at the top level of the file, and not delegated. */
+const TOP_LEVEL_ASSIGN = /^(?:ext\s*\{\s*)?(?:(?:ext\.|val |var |def )?\w+|extra\s*\[\s*(['"])\w+\1\s*\])\s*=\s*(['"])[^'"\n]*\2\s*\}?\s*$/;
+const DELEGATED = /^[ \t]*(?:val|var)\s+(\w+)(?:\s*:\s*[\w.<>?]+)?\s+by\b/gm;
+
 interface Gradle {
+  /** Per variable name: how many times it is defined, and whether any definition is not a plain top-level one. */
+  varInfo: Map<string, { n: number; unsafe: boolean }>;
   /** A `/*` was found inside a block comment. */
   nestedComment: boolean;
   vars: Map<string, Set<string>>;
@@ -437,7 +443,8 @@ function blankComments(src: string, kotlin: boolean): { text: string; nested: bo
     if (ch === '"' || ch === "'") {
       if (src.startsWith(ch.repeat(3), i)) nested = true; // a triple-quoted string can span lines, so it is not read
       for (i += 1; i < src.length && src[i] !== ch && src[i] !== '\n'; i += 1) {
-        if (src[i] === '\\' && src[i + 1] !== '\n') i += 1;
+        if (src[i] === '\\' && (src[i + 1] === '\n' || src[i + 1] === '\r')) nested = true; // a string continued on the next line
+        else if (src[i] === '\\') i += 1;
         else if (src[i] === '$' && src[i + 1] === '{') {
           // A `${...}` template may hold quotes of its own; one that does, or that spans lines, is ambiguous.
           const nl = src.indexOf('\n', i);
@@ -483,12 +490,22 @@ function blankComments(src: string, kotlin: boolean): { text: string; nested: bo
 
 function readGradle(raw: string, kotlin: boolean): Gradle {
   const { text: src, nested } = blankComments(raw, kotlin);
-  const g: Gradle = { nestedComment: nested, vars: new Map(), deps: new Map(), platforms: new Map(), constraints: [], unreadable: [] };
+  const g: Gradle = { varInfo: new Map(), nestedComment: nested, vars: new Map(), deps: new Map(), platforms: new Map(), constraints: [], unreadable: [] };
   for (const m of src.matchAll(ASSIGN)) {
     const name = m[1] ?? m[5];
     const value = m[3] ?? m[7];
     if (name === undefined || value === undefined) continue;
     (g.vars.get(name) ?? g.vars.set(name, new Set()).get(name)!).add(value);
+    const from = src.lastIndexOf('\n', (m.index ?? 0) - 1) + 1;
+    const nl = src.indexOf('\n', m.index ?? 0);
+    const info = g.varInfo.get(name) ?? g.varInfo.set(name, { n: 0, unsafe: false }).get(name)!;
+    info.n += 1;
+    if (!TOP_LEVEL_ASSIGN.test(src.slice(from, nl === -1 ? src.length : nl))) info.unsafe = true;
+  }
+  for (const m of src.matchAll(DELEGATED)) {
+    const info = g.varInfo.get(m[1]!) ?? g.varInfo.set(m[1]!, { n: 0, unsafe: false }).get(m[1]!)!;
+    info.n += 1;
+    info.unsafe = true;
   }
   // Blank every platform() call in one pass over the match offsets, so many calls stay linear.
   let rest = '';
@@ -521,6 +538,12 @@ function classifyGradle(before: string, after: string, c: Collector, kotlin: boo
     const out = value.replace(/\$\{([^}\n]+)\}|\$(\w+)/g, (whole, braced: string | undefined, bare: string | undefined) => {
       const name = (braced ?? bare)!;
       touched.push(name);
+      const info = g.varInfo.get(name);
+      if (info && (info.n > 1 || info.unsafe)) {
+        c.refuse(`the version variable ${quote(name)} is defined more than once, delegated, or defined inside a block, so the parser cannot tell which definition a dependency reads`, pkg || undefined);
+        bad = true;
+        return whole;
+      }
       const values = g.vars.get(name);
       if (!values) {
         c.refuse(`the version variable ${quote(name)} is not defined in this file (it may live in gradle.properties or a version catalog)`, pkg || undefined);
