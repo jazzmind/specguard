@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- The PostToolUse status hook that `init`/`--update-hooks` writes into `.claude/settings.json` now carries `timeout: 10` (seconds), so a cold `npx` start can no longer block an edit for over a minute. `--update-hooks` sets it on an existing hook as well.
+- The test suite no longer depends on the environment it runs in: a setup file clears `CI`, `GITHUB_*` and `SPECGUARD_RUNNER`, the hook-latency check allows the larger of 3x the baseline and the baseline plus 75 ms (a quiet CI runner starts bare node in about 20 ms), and the remediate unit tests create their bare remotes on `main`. These caused the failed `v0.7.4` release run on 2026-12-28.
+
 ### Changed
 
 - `spec draft` on large repositories (SG-5): files over 12,000 characters are split by piece, not cut; clustering runs in levels above `granularity.levelThreshold`; progress is saved per step. The summary cache moved to format v2 and the summary prompt version changed, so existing caches are re-summarised once on the first run after upgrading.

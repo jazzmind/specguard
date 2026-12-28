@@ -278,7 +278,7 @@ describe('baseline, selection, ship', () => {
     const calls: string[][] = [];
     const gh = (args: string[]) => { calls.push(args); return { stdout: 'https://x/pr/9\n', stderr: '', status: 0 }; };
     const remote = tmp();
-    spawnSync('git', ['init', '-q', '--bare', remote]);
+    spawnSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
     git('remote', 'add', 'origin', remote);
     const res = ship({ git: realGit, gh, wtDir: dir, repoRoot: dir, branch: 'specguard/remediate/t', scope: { type: 'dependency', files: ['package.json'] }, commitMessage: 'fix: x', title: 't', bodyPath: path.join(tmp(), 'b.md'), body: 'body', verdict: 'CHANGED', pr: true });
     expect(res.staged).toEqual(['package.json']);
@@ -350,7 +350,7 @@ describe('auto-merge gate inputs from a remediation run [auto-merge-gate]', () =
   it('reads the trust rung, approvals and base commit from origin/<base>, never the working tree, and notes where the worktree started', () => {
     const { dir, git } = repo();
     const remote = tmp();
-    spawnSync('git', ['init', '-q', '--bare', remote]);
+    spawnSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
     git('remote', 'add', 'origin', remote);
     mkdirSync(path.join(dir, '.specguard'));
     mkdirSync(path.join(dir, 'specs/history'), { recursive: true });
@@ -391,7 +391,7 @@ describe('base facts refuse what the base commit does not vouch for [auto-merge-
   const mk = (committedConfig: string | undefined) => {
     const { dir, git } = repo();
     const remote = tmp();
-    spawnSync('git', ['init', '-q', '--bare', remote]);
+    spawnSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
     git('remote', 'add', 'origin', remote);
     mkdirSync(path.join(dir, '.specguard'));
     if (committedConfig !== undefined) writeFileSync(path.join(dir, '.specguard/config.json'), committedConfig);

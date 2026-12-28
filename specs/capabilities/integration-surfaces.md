@@ -140,6 +140,7 @@ history:
   - 2026-12-03-extension-stop-the-refresh-process-storm
   - 2026-12-03-extension-refresh-throttle-review-fixes
   - 2026-12-03-extension-auto-docs-burst-and-warmer-rac
+  - 2026-12-28-make-the-suite-environment-independent-p
 ---
 
 # Integration Surfaces - CLI, Agents, CI, IDE and Plugins

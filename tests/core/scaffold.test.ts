@@ -119,6 +119,7 @@ describe('npx forms', () => {
     expect(JSON.stringify(fixed.hooks)).toContain('npx -p specguard-ai specguard status | tail -3');
     expect(JSON.stringify(fixed.hooks)).not.toContain('npx specguard status');
     expect(fixed.hooks.PostToolUse).toHaveLength(1);
+    expect(JSON.stringify(mergeClaudeSettings({}).hooks)).toContain('"timeout":10');
 
     const custom = { mcpServers: { 'specguard-mcp': { command: '/opt/specguard-mcp', args: [] } } };
     expect(mergeCursorMcpJson(custom).mcpServers).toEqual(custom.mcpServers);

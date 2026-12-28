@@ -412,6 +412,9 @@ function wireMcp(mcpServers: JsonObject, where: string, ctx: WireContext): void 
 
 const SANITIZE = /["$`\\]/g;
 
+/** Seconds the post-edit status hook may run; a cold `npx` start once blocked edits for over a minute. */
+export const POST_EDIT_HOOK_TIMEOUT = 10;
+
 /** The PostToolUse shell command. A leading no-op string records which runner was chosen and why. */
 export function hookCommand(runner: ResolvedRunner): string {
   return (
@@ -457,12 +460,13 @@ export function mergeClaudeSettings(existing: JsonObject, ctx: WireContext = def
       text = text.split('npx specguard status').join(`${NPX_CLI} status`);
       postToolUse[i] = JSON.parse(text);
     }
-    const entry = postToolUse[i] as { hooks?: Array<{ command?: string }> };
+    const entry = postToolUse[i] as { hooks?: Array<{ command?: string; timeout?: number }> };
     for (const h of entry.hooks ?? []) {
       if (typeof h.command !== 'string' || !h.command.includes('specguard status')) continue;
       if (withoutRunnerComment(h.command) === withoutRunnerComment(wanted)) continue;
       if (ctx.update) {
         h.command = wanted;
+        h.timeout = POST_EDIT_HOOK_TIMEOUT;
       } else {
         ctx.notes.push(
           `  differs  .claude/settings.json PostToolUse hook (left unchanged; re-run with --update-hooks to apply, ${ctx.runner.comment}):`,
@@ -475,7 +479,7 @@ export function mergeClaudeSettings(existing: JsonObject, ctx: WireContext = def
   if (!alreadyWired) {
     postToolUse.push({
       matcher: 'Edit|Write|MultiEdit',
-      hooks: [{ type: 'command', command: wanted }],
+      hooks: [{ type: 'command', command: wanted, timeout: POST_EDIT_HOOK_TIMEOUT }],
     });
   }
   hooks.PostToolUse = postToolUse;
