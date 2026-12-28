@@ -1,6 +1,6 @@
 {
   "name": "specguard-ai",
-  "version": "0.7.5",
+  "version": "0.7.6",
   "description": "SpecGuard — Living Specification QA agent CLI + MCP server",
   "license": "MIT",
   "type": "module",
